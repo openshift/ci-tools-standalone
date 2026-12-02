@@ -17,8 +17,10 @@ class ProxyClientTest(unittest.TestCase):
     def test_get(self):
         cases = [
             {"name": "normal request"},
+            {"name": "explicit admin request", "admin": True},
             {"name": "unauthorized", "status": 401, "error": "Run the `login` command"},
             {"name": "normal forbidden response belongs to command", "status": 403},
+            {"name": "admin denial", "admin": True, "status": 403, "error": "Admin access was denied."},
             {"name": "backend error belongs to command", "status": 500},
             {"name": "outdated wrapper", "outdated": True, "error": "git pull"},
             {"name": "network failure", "request_error": requests.ConnectionError("private upstream detail"), "error": "network connection"},
@@ -32,11 +34,15 @@ class ProxyClientTest(unittest.TestCase):
                 response = Mock(status_code=case.get("status", 200))
                 request.return_value = response
                 request.side_effect = case.get("request_error")
-                with click.Context(click.Command("describe")):
+                root = click.Context(click.Command("sm"))
+                root.params["admin"] = case.get("admin", False)
+                with root, click.Context(click.Command("describe"), parent=root):
                     if "error" in case:
                         with self.assertRaises(click.ClickException) as caught:
                             proxy_client.get("/api/v1/collections/team/secrets/aws/key")
                         self.assertIn(case["error"], str(caught.exception))
+                        if case.get("admin") and case.get("status") == 403:
+                            self.assertEqual(str(caught.exception), case["error"])
                         self.assertNotIn("private upstream detail", str(caught.exception))
                     else:
                         self.assertIs(proxy_client.get("/api/v1/collections/team/secrets/aws/key"), response)
@@ -45,9 +51,12 @@ class ProxyClientTest(unittest.TestCase):
                     request.assert_not_called()
                     continue
                 token.assert_called_once_with()
+                headers = {"Authorization": "Bearer cached"}
+                if case.get("admin"):
+                    headers["GSM-Admin"] = "true"
                 request.assert_called_once_with(
                     "https://gsm-proxy.ci.openshift.org/api/v1/collections/team/secrets/aws/key",
-                    headers={"Authorization": "Bearer cached"},
+                    headers=headers,
                     timeout=30,
                     allow_redirects=False,
                 )

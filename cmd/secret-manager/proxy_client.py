@@ -17,6 +17,9 @@ def get(path: str):
         )
     token = proxy_auth.get_token()
     headers = {"Authorization": "Bearer " + token}
+    context = click.get_current_context(silent=True)
+    if context is not None and context.find_root().params.get("admin", False):
+        headers["GSM-Admin"] = "true"
     try:
         response = requests.get(
             PROXY_URL + path,
@@ -32,4 +35,6 @@ def get(path: str):
         raise click.ClickException(
             "Your SSO login was rejected or has expired. Run the `login` command, then retry."
         )
+    if response.status_code == 403 and "GSM-Admin" in headers:
+        raise click.ClickException("Admin access was denied.")
     return response
