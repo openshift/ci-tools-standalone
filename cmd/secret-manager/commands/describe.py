@@ -2,17 +2,14 @@
 # pylint: disable=E0401, C0413
 
 import json
+from datetime import UTC, datetime
 
 import click
-from google.api_core.exceptions import NotFound, PermissionDenied
-from google.cloud import secretmanager
+import proxy_client
 from util import (
     JIRA_LABEL,
-    PROJECT_ID,
     REQUEST_INFO,
     ROTATION_INSTRUCTIONS,
-    get_secret_name,
-    is_login_error,
     validate_collection,
     validate_path,
 )
@@ -40,51 +37,31 @@ NOT_SET = "(not set)"
     "secret_path", required=True, callback=validate_path, metavar="SECRET_PATH"
 )
 def describe(output: str, collection: str, secret_path: str):
-    """Show the metadata associated with a secret.
-
-    Displays the JIRA project, rotation instructions, and request information
-    that were provided when the secret was created. The secret value is never
-    shown.
-
+    """describe shows metadata for the secret defined by collection and SECRET_PATH.
     The SECRET_PATH should be in the format 'group/field' (e.g., 'aws/password').
     """
-
-    client = secretmanager.SecretManagerServiceClient()
-
-    full_secret_path = client.secret_path(
-        PROJECT_ID, get_secret_name(collection, secret_path)
+    response = proxy_client.get(
+        f"/api/v1/collections/{collection}/secrets/{secret_path}"
     )
-
-    try:
-        gcp_secret = client.get_secret(request={"name": full_secret_path})
-    except PermissionDenied as e:
+    if response.status_code == 403:
         raise click.ClickException(
             f"You don't have permission to access secrets in collection '{collection}'."
-        ) from e
-    except NotFound as e:
+        )
+    if response.status_code == 404:
         raise click.ClickException(
             f"Secret '{secret_path}' does not exist in collection '{collection}'."
-        ) from e
-    except Exception as e:
-        if is_login_error(e):
-            raise  # reported by main
+        )
+    if response.status_code != 200:
         raise click.ClickException(
-            f"Failed to describe secret '{secret_path}': {e}."
-        ) from e
+            f"Failed to describe secret '{secret_path}' (HTTP {response.status_code}). Retry later."
+        )
 
-    labels = dict(gcp_secret.labels)
-    annotations = dict(gcp_secret.annotations)
-
-    create_time = NOT_SET
-    if gcp_secret.create_time:
-        create_time = gcp_secret.create_time.strftime("%Y-%m-%d %H:%M:%S UTC")
-
-    metadata = {
-        "create-time": create_time,
-        JIRA_LABEL: labels.get(JIRA_LABEL, NOT_SET),
-        ROTATION_INSTRUCTIONS: annotations.get(ROTATION_INSTRUCTIONS, NOT_SET),
-        REQUEST_INFO: annotations.get(REQUEST_INFO, NOT_SET),
-    }
+    try:
+        metadata = parse_metadata(response.json())
+    except (ValueError, KeyError, TypeError, OverflowError) as error:
+        raise click.ClickException(
+            "Received an invalid response from the secret service."
+        ) from error
 
     if output == "json":
         click.echo(json.dumps(metadata, indent=2))
@@ -94,3 +71,32 @@ def describe(output: str, collection: str, secret_path: str):
     click.echo(f"JIRA project:          {metadata[JIRA_LABEL]}")
     click.echo(f"Rotation instructions: {metadata[ROTATION_INSTRUCTIONS]}")
     click.echo(f"Request information:   {metadata[REQUEST_INFO]}")
+
+
+def parse_metadata(description: dict) -> dict:
+    """parse_metadata validates a proxy description and returns CLI metadata with a UTC creation time."""
+    fields = description["metadata"]
+    if not isinstance(fields, dict):
+        raise TypeError("Invalid metadata")
+    keys = {
+        JIRA_LABEL: "jira_project",
+        ROTATION_INSTRUCTIONS: "rotation_instructions",
+        REQUEST_INFO: "request_information",
+    }
+    metadata = {"create-time": NOT_SET}
+    for key, proxy_key in keys.items():
+        value = fields.get(proxy_key)
+        if value is not None and not isinstance(value, str):
+            raise TypeError("Invalid metadata value")
+        metadata[key] = value or NOT_SET
+    created = description.get("create_time")
+    if created is not None and not isinstance(created, str):
+        raise TypeError("Invalid creation time")
+    if created:
+        created = datetime.fromisoformat(created)
+        if created.tzinfo is None:
+            raise ValueError("Creation time has no timezone")
+        metadata["create-time"] = created.astimezone(UTC).strftime(
+            "%Y-%m-%d %H:%M:%S UTC"
+        )
+    return metadata
