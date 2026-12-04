@@ -24,7 +24,9 @@ type Verifier struct {
 	appsetsDir  string
 	repoChanges *gitchanges.RepoChanges
 	planner     *syncplanner.Planner
-	argo        *argocd.Client
+	argoServer  string
+	revision    string
+	pullNumber  int
 }
 
 func New(cfg Config) (*Verifier, error) {
@@ -38,12 +40,10 @@ func New(cfg Config) (*Verifier, error) {
 	pull := spec.Refs.Pulls[0]
 	headRevision := pull.SHA
 	baseRevision := spec.Refs.BaseSHA
-	argocdRevision := fmt.Sprintf("refs/pull/%d/merge", pull.Number)
-
-	argo, err := argocd.New(argocd.Config{Server: cfg.ArgoCDServer, Revision: argocdRevision, PullNumber: pull.Number})
-	if err != nil {
-		return nil, err
-	}
+	// Use the PR head commit instead of refs/pull/<number>/merge: Argo CD resolves
+	// revisions through a cached ref advertisement that may not include the PR ref
+	// yet, while a commit SHA is fetched directly.
+	argocdRevision := headRevision
 
 	return &Verifier{
 		appsetsDir: filepath.Join(cfg.ReleaseRepoDir, "clusters", "gitops", "apps"),
@@ -52,17 +52,14 @@ func New(cfg Config) (*Verifier, error) {
 			BaseRevision: baseRevision,
 			HeadRevision: headRevision,
 		},
-		planner: syncplanner.New(cfg.ReleaseRepoDir),
-		argo:    argo,
+		planner:    syncplanner.New(cfg.ReleaseRepoDir),
+		argoServer: cfg.ArgoCDServer,
+		revision:   argocdRevision,
+		pullNumber: pull.Number,
 	}, nil
 }
 
 func (v *Verifier) Run(ctx context.Context) error {
-	defer func() {
-		if err := v.argo.Close(); err != nil {
-			logrus.WithError(err).Warn("close Argo CD client")
-		}
-	}()
 	var errs []error
 
 	apps, err := gitops.LoadApps(v.appsetsDir)
@@ -70,13 +67,31 @@ func (v *Verifier) Run(ctx context.Context) error {
 		return fmt.Errorf("load gitops apps: %w", err)
 	}
 
+	argo, err := argocd.New(argocd.Config{
+		Server:     v.argoServer,
+		Revision:   v.revision,
+		PullNumber: v.pullNumber,
+		Projects:   apps.AppProjects,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		cleanupCtx, cancel := argocd.CleanupContext(ctx)
+		defer cancel()
+		argo.DeleteTemporaryProjects(cleanupCtx)
+		if err := argo.Close(); err != nil {
+			logrus.WithError(err).Warn("close Argo CD client")
+		}
+	}()
+
 	logrus.WithFields(logrus.Fields{
 		"applicationSets":   len(apps.ApplicationSets),
 		"appProjects":       len(apps.AppProjects),
 		"applications":      len(apps.Applications),
 		"gitRevision":       v.repoChanges.HeadRevision,
 		"gitBaseRevision":   v.repoChanges.BaseRevision,
-		"argocdGitRevision": v.argo.Revision(),
+		"argocdGitRevision": argo.Revision(),
 	}).Info("loaded gitops apps")
 
 	changes, err := v.repoChanges.List(ctx)
@@ -95,7 +110,7 @@ func (v *Verifier) Run(ctx context.Context) error {
 	appsets := gitops.ApplicationSetsForChanges(apps.ApplicationSets, changedPaths)
 	logrus.Infof("generating %d of %d ApplicationSet(s)", len(appsets), len(apps.ApplicationSets))
 
-	generated, err := v.argo.GenerateApplications(ctx, appsets)
+	generated, err := argo.GenerateApplications(ctx, appsets)
 	if err != nil {
 		return fmt.Errorf("generate applications from ApplicationSets: %w", err)
 	}
@@ -108,7 +123,7 @@ func (v *Verifier) Run(ctx context.Context) error {
 	}
 
 	for name, plan := range plans {
-		if err := v.argo.DryRunSync(ctx, appsByName[name], plan); err != nil {
+		if err := argo.DryRunSync(ctx, appsByName[name], plan); err != nil {
 			errs = append(errs, fmt.Errorf("application %q: %w", name, err))
 		}
 	}

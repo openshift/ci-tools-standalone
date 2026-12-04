@@ -167,7 +167,16 @@ func TestPlannerBuild(t *testing.T) {
 		wantPlans  map[string]*Plan
 	}{
 		{
-			name: "orphan changed file fails",
+			name: "orphan gitops-managed manifest fails",
+			files: map[string]string{
+				"clusters/orphan/config.yaml": `apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: "true"
+  name: orphan
+`,
+			},
 			apps: map[string]argov1alpha1.Application{
 				"foo": {
 					ObjectMeta: metav1.ObjectMeta{Name: "foo"},
@@ -181,6 +190,64 @@ func TestPlannerBuild(t *testing.T) {
 			},
 			wantErr:    true,
 			wantErrSub: "not covered by any Application source path",
+		},
+		{
+			name: "orphan unlabeled manifest is skipped",
+			files: map[string]string{
+				"clusters/orphan/config.yaml": `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orphan
+`,
+			},
+			apps: map[string]argov1alpha1.Application{
+				"foo": {
+					ObjectMeta: metav1.ObjectMeta{Name: "foo"},
+					Spec: argov1alpha1.ApplicationSpec{
+						Source: &argov1alpha1.ApplicationSource{Path: "clusters/build-clusters/foo"},
+					},
+				},
+			},
+			changes: []gitchanges.FileChange{
+				{Path: "clusters/orphan/config.yaml", Status: 'A'},
+			},
+			wantPlans: map[string]*Plan{},
+		},
+		{
+			name: "orphan non-manifest yaml is skipped",
+			files: map[string]string{
+				"clusters/orphan/playbook.yaml": "- hosts: all\n  tasks: []\n",
+			},
+			apps: map[string]argov1alpha1.Application{
+				"foo": {
+					ObjectMeta: metav1.ObjectMeta{Name: "foo"},
+					Spec: argov1alpha1.ApplicationSpec{
+						Source: &argov1alpha1.ApplicationSource{Path: "clusters/build-clusters/foo"},
+					},
+				},
+			},
+			changes: []gitchanges.FileChange{
+				{Path: "clusters/orphan/playbook.yaml", Status: 'A'},
+			},
+			wantPlans: map[string]*Plan{},
+		},
+		{
+			name: "orphan non-yaml file is skipped",
+			files: map[string]string{
+				"clusters/orphan/Makefile": "all:\n",
+			},
+			apps: map[string]argov1alpha1.Application{
+				"foo": {
+					ObjectMeta: metav1.ObjectMeta{Name: "foo"},
+					Spec: argov1alpha1.ApplicationSpec{
+						Source: &argov1alpha1.ApplicationSource{Path: "clusters/build-clusters/foo"},
+					},
+				},
+			},
+			changes: []gitchanges.FileChange{
+				{Path: "clusters/orphan/Makefile", Status: 'A'},
+			},
+			wantPlans: map[string]*Plan{},
 		},
 		{
 			name: "uncovered deleted file is ignored",

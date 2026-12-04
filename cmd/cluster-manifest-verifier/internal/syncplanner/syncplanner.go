@@ -2,6 +2,7 @@ package syncplanner
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -62,6 +63,18 @@ func (p *Planner) Build(apps map[string]argov1alpha1.Application, changes []gitc
 			if change.Status == 'D' {
 				continue
 			}
+			// Only manifests that opt in to GitOps management must belong to an
+			// Application. Other files under clusters/ (Makefiles, docs, manifests
+			// of clusters not managed by Argo) are not synced by Argo at all.
+			managed, err := p.isGitopsManagedManifest(change.Path)
+			if err != nil {
+				planErr = errors.Join(planErr, fmt.Errorf("%s: %w", change.Path, err))
+				continue
+			}
+			if !managed {
+				logrus.Infof("skipping %q: not covered by any Application and not %s=true", change.Path, GitopsManagedLabel)
+				continue
+			}
 			planErr = errors.Join(planErr, fmt.Errorf("file %q is not covered by any Application source path", change.Path))
 		}
 	}
@@ -105,7 +118,7 @@ func (p *Planner) applyChange(plan *Plan, change gitchanges.FileChange) error {
 		return nil
 	}
 
-	resources, err := p.parseManifestResources(filepath.Join(p.repoDir, change.Path))
+	resources, err := p.parseManifestResources(change.Path)
 	if err != nil {
 		return err
 	}
@@ -117,30 +130,24 @@ func (p *Planner) applyChange(plan *Plan, change gitchanges.FileChange) error {
 	return nil
 }
 
+type manifestDocument struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Metadata   struct {
+		Name      string            `json:"name"`
+		Namespace string            `json:"namespace"`
+		Labels    map[string]string `json:"labels"`
+	} `json:"metadata"`
+}
+
 func (p *Planner) parseManifestResources(path string) ([]argov1alpha1.SyncOperationResource, error) {
-	data, err := os.ReadFile(path)
+	documents, err := p.manifestDocuments(path)
 	if err != nil {
 		return nil, err
 	}
 
-	decoder := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
 	var resources []argov1alpha1.SyncOperationResource
-	for {
-		var doc struct {
-			APIVersion string `json:"apiVersion"`
-			Kind       string `json:"kind"`
-			Metadata   struct {
-				Name      string            `json:"name"`
-				Namespace string            `json:"namespace"`
-				Labels    map[string]string `json:"labels"`
-			} `json:"metadata"`
-		}
-		if err := decoder.Decode(&doc); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return nil, fmt.Errorf("decode manifest: %w", err)
-		}
+	for _, doc := range documents {
 		if doc.APIVersion == "" || doc.Kind == "" || doc.Metadata.Name == "" {
 			continue
 		}
@@ -162,6 +169,83 @@ func (p *Planner) parseManifestResources(path string) ([]argov1alpha1.SyncOperat
 		})
 	}
 	return resources, nil
+}
+
+// isGitopsManagedManifest reports whether the changed file is a YAML manifest
+// with at least one document opting in to GitOps management through the
+// GitopsManagedLabel. Non-YAML files and unlabeled manifests are not synced by
+// Argo CD and therefore do not need to be covered by an Application.
+func (p *Planner) isGitopsManagedManifest(relativePath string) (bool, error) {
+	lower := strings.ToLower(relativePath)
+	if !strings.HasSuffix(lower, ".yaml") && !strings.HasSuffix(lower, ".yml") {
+		return false, nil
+	}
+	rawDocuments, err := p.rawManifestDocuments(relativePath)
+	if err != nil {
+		return false, err
+	}
+	for _, raw := range rawDocuments {
+		var doc manifestDocument
+		// Valid YAML that is not a manifest (for example a playbook sequence)
+		// does not carry labels and cannot be GitOps-managed.
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			continue
+		}
+		if doc.Metadata.Labels[GitopsManagedLabel] == "true" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (p *Planner) manifestDocuments(path string) ([]manifestDocument, error) {
+	rawDocuments, err := p.rawManifestDocuments(path)
+	if err != nil {
+		return nil, err
+	}
+	var documents []manifestDocument
+	for _, raw := range rawDocuments {
+		var doc manifestDocument
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, fmt.Errorf("decode manifest: %w", err)
+		}
+		documents = append(documents, doc)
+	}
+	return documents, nil
+}
+
+func (p *Planner) rawManifestDocuments(path string) ([][]byte, error) {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(p.repoDir, path)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	decoder := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+	var documents [][]byte
+	for {
+		var doc json.RawMessage
+		if err := decoder.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, fmt.Errorf("decode manifest: %w", err)
+		}
+		if len(bytes.TrimSpace(doc)) == 0 || string(bytes.TrimSpace(doc)) == "null" {
+			continue
+		}
+		documents = append(documents, append([]byte(nil), doc...))
+	}
+	return documents, nil
 }
 
 func (p *Plan) addResources(resources []argov1alpha1.SyncOperationResource) {
