@@ -1,9 +1,13 @@
-"""Test the commands that write to Google Secret Manager directly."""
+"""Test secret-manager commands with mocked Google and proxy requests."""
 
+import json
+import os
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import requests
 
 from click.testing import CliRunner
 from google.api_core.exceptions import DeadlineExceeded, InvalidArgument, NotFound, PermissionDenied, RetryError, ServiceUnavailable
@@ -140,18 +144,93 @@ class CommandsTest(unittest.TestCase):
                 self.assert_index_untouched(client)
 
     def test_describe(self):
-        for name, get_error, want_exit in [
-            ("existing secret is described", None, 0),
-            ("expired login is passed on to main", ServiceUnavailable(EXPIRED_LOGIN), 1),
-        ]:
-            with self.subTest(name=name):
-                client = fake_client()
-                client.get_secret.side_effect = get_error
-                client.get_secret.return_value.labels = {}
-                client.get_secret.return_value.annotations = {}
-                result = self.run_command(describe_command, "describe", ["-c", "my-collection", "aws/key"], client)
-                self.assertEqual(result.exit_code, want_exit, result.output)
-                self.assertEqual(isinstance(result.exception, ServiceUnavailable), get_error is not None)
+        payload = {
+            "create_time": "2026-11-05T12:30:45.123456789Z",
+            "metadata": {
+                "jira_project": "dptp",
+                "rotation_instructions": "rotate yearly",
+                "request_information": "ticket-123",
+            },
+            "etag": "not-part-of-cli-output",
+        }
+        metadata = {
+            "create-time": "2026-11-05 12:30:45 UTC",
+            "jira-project": "dptp",
+            "rotation-instructions": "rotate yearly",
+            "request-information": "ticket-123",
+        }
+        unset = dict.fromkeys(metadata, "(not set)")
+        test_cases = [
+            {"name": "text output is preserved", "metadata": metadata},
+            {"name": "JSON output is preserved", "format": "json", "metadata": metadata},
+            {"name": "nested group", "path": "aws/prod/key", "metadata": metadata},
+            {"name": "missing metadata fields", "payload": {"metadata": {}}, "metadata": unset},
+            {"name": "empty metadata fields", "payload": {"metadata": dict.fromkeys(payload["metadata"], "")}, "metadata": unset},
+            {"name": "null metadata fields", "payload": {"metadata": dict.fromkeys(payload["metadata"])}, "metadata": unset},
+            {"name": "missing metadata in JSON output", "format": "json", "payload": {"metadata": {}}, "metadata": unset},
+            {"name": "timestamp normalized to UTC", "payload": {**payload, "create_time": "2026-11-05T14:30:45+02:00"}, "metadata": metadata},
+            {"name": "expired SSO login", "status": 401, "error": "Run the `login` command"},
+            {"name": "permission error is preserved", "status": 403, "error": "You don't have permission to access secrets in collection 'my-collection'."},
+            {"name": "missing secret error is preserved", "status": 404, "error": "Secret 'aws/key' does not exist in collection 'my-collection'."},
+            {"name": "proxy error hides upstream details", "status": 500, "error": "Failed to describe secret 'aws/key' (HTTP 500)"},
+            {"name": "redirect is not followed", "status": 302, "error": "HTTP 302"},
+            {"name": "network failure", "request_error": requests.ConnectionError("upstream-sensitive-detail"), "error": "network connection"},
+            {"name": "invalid JSON", "json_error": ValueError("upstream-sensitive-detail"), "error": "invalid response"},
+            {"name": "non-object response", "payload": [], "error": "invalid response"},
+            {"name": "missing metadata object", "payload": {}, "error": "invalid response"},
+            {"name": "invalid metadata object", "payload": {"metadata": []}, "error": "invalid response"},
+            {"name": "invalid metadata value", "payload": {"metadata": {"jira_project": 123}}, "error": "invalid response"},
+            {"name": "invalid timestamp type", "payload": {**payload, "create_time": 123}, "error": "invalid response"},
+            {"name": "invalid timestamp", "payload": {**payload, "create_time": "invalid"}, "error": "invalid response"},
+            {"name": "timestamp without timezone", "payload": {**payload, "create_time": "2026-11-05T12:30:45"}, "error": "invalid response"},
+            {"name": "outdated wrapper", "outdated_wrapper": True, "error": "git pull", "no_request": True},
+            {"name": "reserved path is rejected", "path": "aws/__index", "error": "reserved for internal use", "no_request": True},
+        ]
+        for case in test_cases:
+            with self.subTest(name=case["name"]), patch.dict(os.environ, {"SM_AUTH_DIR": "/unused"}), patch(
+                "proxy_auth.get_token", return_value="cached"
+            ) as token, patch("proxy_client.requests.get") as get, patch(
+                "google.cloud.secretmanager.SecretManagerServiceClient"
+            ) as google_client:
+                if case.get("outdated_wrapper"):
+                    del os.environ["SM_AUTH_DIR"]
+                response = MagicMock(status_code=case.get("status", 200))
+                response.json.return_value = case.get("payload", payload)
+                response.json.side_effect = case.get("json_error")
+                response.text = "upstream-sensitive-detail"
+                get.return_value = response
+                get.side_effect = case.get("request_error")
+                path = case.get("path", "aws/key")
+                output = case.get("format", "text")
+                result = CliRunner().invoke(describe_command, ["-c", "my-collection", path, "-o", output])
+                google_client.assert_not_called()
+                self.assertNotIn("upstream-sensitive-detail", result.output)
+                if case.get("no_request"):
+                    token.assert_not_called()
+                    get.assert_not_called()
+                else:
+                    token.assert_called_once_with()
+                    get.assert_called_once_with(
+                        f"https://gsm-proxy.ci.openshift.org/api/v1/collections/my-collection/secrets/{path}",
+                        headers={"Authorization": "Bearer cached"},
+                        timeout=30,
+                        allow_redirects=False,
+                    )
+                if "error" in case:
+                    self.assertEqual(result.exit_code, 1, result.output)
+                    self.assertIn(case["error"], result.output)
+                    continue
+                self.assertEqual(result.exit_code, 0, result.output)
+                expected = case["metadata"]
+                if output == "json":
+                    self.assertEqual(json.loads(result.output), expected)
+                else:
+                    self.assertEqual(result.output, (
+                        f"Created:               {expected['create-time']}\n"
+                        f"JIRA project:          {expected['jira-project']}\n"
+                        f"Rotation instructions: {expected['rotation-instructions']}\n"
+                        f"Request information:   {expected['request-information']}\n"
+                    ))
 
     def test_get_service_account(self):
         for name, access_error, want_exit in [

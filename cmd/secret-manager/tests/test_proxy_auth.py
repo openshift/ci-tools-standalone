@@ -326,7 +326,7 @@ class ProxyAuthTest(unittest.TestCase):
             with self.subTest(name=name), patch.object(
                 proxy_auth, "get_token", return_value="cached"
             ) as get_token, patch(
-                "commands.list.requests.get", side_effect=[response]
+                "proxy_client.requests.get", side_effect=[response]
             ) as request, patch.dict(os.environ):
                 if response is None:
                     del os.environ["SM_AUTH_DIR"]
