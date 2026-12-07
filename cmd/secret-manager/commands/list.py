@@ -2,17 +2,13 @@
 # pylint: disable=E0401, C0413
 
 import json
-import os
 
 import click
-import proxy_auth
-import requests
+import proxy_client
 from util import (
     get_group_collections,
     validate_collection,
 )
-
-PROXY_URL = "https://gsm-proxy.ci.openshift.org"
 
 
 @click.command("list")
@@ -86,28 +82,7 @@ def list_collections_for_rover_group(
 
 
 def list_secrets_from_proxy(collection):
-    # Only the current wrapper script sets SM_AUTH_DIR and forwards the SSO login callback.
-    # This can be removed once we've moved everything to go through the proxy.
-    if "SM_AUTH_DIR" not in os.environ:
-        raise click.ClickException(
-            "Your hack/secret-manager.sh is outdated. Run `git pull` in your openshift/release checkout, then retry."
-        )
-    token = proxy_auth.get_token()
-    try:
-        response = requests.get(
-            f"{PROXY_URL}/api/v1/collections/{collection}/secrets",
-            headers={"Authorization": "Bearer " + token},
-            timeout=30,
-            allow_redirects=False,
-        )
-    except requests.RequestException as error:
-        raise click.ClickException(
-            "Could not reach the secret listing service. Check your network connection, then retry."
-        ) from error
-    if response.status_code == 401:
-        raise click.ClickException(
-            "Your SSO login was rejected or has expired. Run the `login` command, then retry."
-        )
+    response = proxy_client.get(f"/api/v1/collections/{collection}/secrets")
     if response.status_code == 403:
         raise click.ClickException(
             f"You don't have permission to list collection '{collection}', or it doesn't exist. "
