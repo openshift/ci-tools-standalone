@@ -1,0 +1,12 @@
+tide:
+  query_presets:
+    - name: approval
+      labels:
+        - approved
+  queries:
+    - orgs:
+        - openshift
+      presets:
+        - approval
+      missingLabels:
+        - hold

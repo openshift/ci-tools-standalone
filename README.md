@@ -17,7 +17,7 @@ Standalone CI tools extracted from [openshift/ci-tools](https://github.com/opens
 | `pipeline-controller` | Kubernetes controller that manages CI pipeline resources |
 | `pr-reminder` | Sends Slack reminders to team members about PRs awaiting review |
 | `publicize` | Prow plugin that mirrors private PR merges to public repositories |
-| `retester` | Periodically retests GitHub PRs based on configurable policies |
+| `retester` | Periodically retests GitHub PRs based on configurable policies and Prow Tide queries, including queries that use `query_presets` |
 
 ## Building
 

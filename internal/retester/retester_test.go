@@ -18,6 +18,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/prow/pkg/config"
 	"sigs.k8s.io/prow/pkg/flagutil"
 	configflagutil "sigs.k8s.io/prow/pkg/flagutil/config"
 	"sigs.k8s.io/prow/pkg/github"
@@ -942,61 +943,71 @@ func TestRunWithCandidates(t *testing.T) {
 	}
 }
 
-func TestFindCandidates(t *testing.T) {
-	config := &Config{Retester: Retester{
-		RetesterPolicy: RetesterPolicy{MaxRetestsForShaAndBase: 3, MaxRetestsForSha: 9}, Oranizations: map[string]Oranization{
-			"openshift": {RetesterPolicy: RetesterPolicy{Enabled: &True}},
-		},
-	}}
-	ghc := &MyFakeClient{fakegithub.NewFakeClient()}
+// candidateSearchClient records the GitHub search criteria without the changing date range.
+type candidateSearchClient struct {
+	*fakegithub.FakeClient
+	queries map[string][]string
+}
 
+// QueryWithGitHubAppsSupport records each search under its authentication org.
+func (f *candidateSearchClient) QueryWithGitHubAppsSupport(_ context.Context, _ interface{}, vars map[string]interface{}, org string) error {
+	query, _, _ := strings.Cut(string(vars["query"].(githubv4.String)), " updated:")
+	f.queries[org] = append(f.queries[org], query)
+	return nil
+}
+
+// TestFindCandidates checks that retester executes Tide searches from loaded Prow config.
+func TestFindCandidates(t *testing.T) {
 	logger := logrus.NewEntry(logrus.StandardLogger())
 
 	testCases := []struct {
-		name       string
-		prowconfig string
-		candidates map[string]tide.PullRequest
-		expected   map[string]tide.PullRequest
+		name          string
+		prowConfig    string
+		usesGitHubApp bool
+		wantQueries   map[string][]string
 	}{
 		{
-			name:       "no candidates",
-			prowconfig: "simple.yaml",
-			candidates: map[string]tide.PullRequest{
-				"a": {
-					Number:     1,
-					HeadRefOID: "a",
-					Repository: struct {
-						Name          githubv4.String
-						NameWithOwner githubv4.String
-						Owner         struct{ Login githubv4.String }
-					}{Name: "ci-tools", Owner: struct{ Login githubv4.String }{Login: "openshift"}},
-				},
+			name:          "inline query with GitHub App",
+			prowConfig:    "simple.yaml",
+			usesGitHubApp: true,
+			wantQueries: map[string][]string{
+				"openshift": {`status:failure is:pr state:open archived:false org:"openshift"`},
 			},
-			expected: map[string]tide.PullRequest{},
+		},
+		{
+			name:          "preset query with GitHub App",
+			prowConfig:    "presets.yaml",
+			usesGitHubApp: true,
+			wantQueries: map[string][]string{
+				"openshift": {`status:failure is:pr state:open archived:false label:"approved" -label:"hold" org:"openshift"`},
+			},
+		},
+		{
+			name:       "preset query with token",
+			prowConfig: "presets.yaml",
+			wantQueries: map[string][]string{
+				"": {`status:failure is:pr state:open archived:false label:"approved" -label:"hold" org:"openshift"`},
+			},
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.prowconfig = filepath.Join("testdata", "prowconfig", tc.prowconfig)
-			configOpts := configflagutil.ConfigOptions{ConfigPath: tc.prowconfig}
-			configAgent, err := configOpts.ConfigAgent()
+			cfg, err := config.Load(filepath.Join("testdata", "prowconfig", tc.prowConfig), nil, nil, "")
 			if err != nil {
-				t.Errorf("Error starting config agent.")
+				t.Fatalf("load Prow config: %v", err)
 			}
-			c := &RetestController{
-				ghClient:      ghc,
-				configGetter:  configAgent.Config,
-				logger:        logger,
-				usesGitHubApp: true,
-				backoff:       &fileBackoffCache{cache: map[string]*pullRequest{}, logger: logger},
-				config:        config,
-			}
-			actual, err := findCandidates(c.configGetter, c.ghClient, c.usesGitHubApp, c.logger)
+			var configAgent config.Agent
+			configAgent.Set(cfg)
+			ghc := &candidateSearchClient{FakeClient: fakegithub.NewFakeClient(), queries: make(map[string][]string)}
+			candidates, err := findCandidates(configAgent.Config, ghc, tc.usesGitHubApp, logger)
 			if err != nil {
-				t.Errorf("Error finding candidates: %v", err)
+				t.Fatalf("find candidates: %v", err)
 			}
-			if diff := cmp.Diff(tc.expected, actual, equateErrorMessage); diff != "" {
-				t.Errorf("Error differs from expected:\n%s", diff)
+			if len(candidates) != 0 {
+				t.Errorf("expected no candidates, got %v", candidates)
+			}
+			if diff := cmp.Diff(tc.wantQueries, ghc.queries); diff != "" {
+				t.Errorf("unexpected search queries (-want +got):\n%s", diff)
 			}
 		})
 	}
