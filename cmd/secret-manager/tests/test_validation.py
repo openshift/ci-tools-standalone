@@ -114,6 +114,11 @@ def main():
         ("--dot--awscred", True),  # for backwards compatibility with Vault secrets
         ("-group", False),
         ("test@value", False),
+        ("aws-", True),
+        ("aws/-prod/x-", True),
+        ("aws_creds/prod-_env", True),
+        ("aws_/x", False),
+        ("aws/_x", False),
     ]
 
     run_validation_cases(validate_collection, collection_tests, "validate_collection")
