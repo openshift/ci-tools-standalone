@@ -236,17 +236,16 @@ func secondStageTriggeredAtSHA(ctx context.Context, pjLister ctrlruntimeclient.R
 	return false
 }
 
-// canReuseStatus accepts only contexts uniquely owned in the complete static
-// inventory by a presubmit restricted to the literal target base.
-func canReuseStatus(presubmit config.Presubmit, base string, owners map[string]string) bool {
+// ownsStatusContext excludes ambiguous or unreportable contexts even when archival proof is enabled.
+func ownsStatusContext(presubmit config.Presubmit, owners map[string]string) bool {
 	contextKey := strings.ToLower(presubmit.Context)
-	if base == "" || presubmit.SkipReport || contextKey == "" || contextKey == pipelineGate {
-		return false // unreportable contexts cannot be verified on GitHub
-	}
-	if owner := owners[contextKey]; owner == "" || owner != presubmit.Name {
-		return false // unknown or shared context ownership
-	}
-	return len(presubmit.Branches) == 1 &&
+	owner := owners[contextKey]
+	return !presubmit.SkipReport && contextKey != "" && contextKey != pipelineGate && owner != "" && owner == presubmit.Name
+}
+
+// canReuseStatus accepts a status alone only for its unique owner on the literal target base.
+func canReuseStatus(presubmit config.Presubmit, base string, owners map[string]string) bool {
+	return base != "" && ownsStatusContext(presubmit, owners) && len(presubmit.Branches) == 1 &&
 		presubmit.Branches[0] == "^"+regexp.QuoteMeta(base)+"$" &&
 		len(presubmit.SkipBranches) == 0
 }
@@ -461,9 +460,7 @@ func isFirstStageJob(presubmits presubmitTests, name string) bool {
 
 // checkFirstStageComplete trusts live ProwJobs first and recovers missing
 // always-required results from GitHub statuses for the PR's current revision.
-// Recovered statuses count only for jobs that pass the canReuseStatus
-// eligibility guard, so a context shared across base branches (or a repo with
-// an unknown reporting inventory) stays incomplete instead of guessing.
+// Multi-branch jobs also need archived ProwJob metadata identifying the actual base.
 func checkFirstStageComplete(ctx context.Context, pjLister ctrlruntimeclient.Reader, ghc minimalGhClient, pj *v1.ProwJob, presubmits presubmitTests) (bool, error) {
 	if pj == nil || pj.Spec.Refs == nil || len(pj.Spec.Refs.Pulls) != 1 {
 		return false, nil
@@ -528,33 +525,29 @@ func checkFirstStageComplete(ctx context.Context, pjLister ctrlruntimeclient.Rea
 
 	// A late LGTM or override can arrive after sinker deleted the successful
 	// runs. Only the missing jobs' exact contexts count; the aggregate combined
-	// state (pipeline gate, second-stage contexts) must not block. A context
-	// that fails the canReuseStatus eligibility guard also stays incomplete:
-	// its status cannot be attributed to this PR's base branch, so the first
-	// stage must be proven again rather than guessed from an ambiguous green.
+	// state (pipeline gate, second-stage contexts) must not block. If the base
+	// cannot be proven, keep waiting rather than guessing from an ambiguous green.
 	if ghc == nil {
 		return false, fmt.Errorf("no github client to verify pruned first-stage jobs of %s", pj.Name)
 	}
 	if pj.Spec.Refs.Pulls[0].SHA == "" {
 		return false, nil
 	}
+	refs := pj.Spec.Refs
+	var needsArchive []config.Presubmit
 	for _, presubmit := range missing {
-		if !canReuseStatus(presubmit, pj.Spec.Refs.BaseRef, presubmits.statusContextOwners) {
+		if canReuseStatus(presubmit, refs.BaseRef, presubmits.statusContextOwners) {
+			continue
+		}
+		if refs.BaseRef == "" || presubmits.readArchivedJob == nil || !ownsStatusContext(presubmit, presubmits.statusContextOwners) {
 			return false, nil
 		}
+		needsArchive = append(needsArchive, presubmit)
 	}
-	// A stale ProwJob event says nothing about the current PR, so its statuses
-	// count only while it is open, not a draft, and on the same HEAD and base.
-	pr, err := ghc.GetPullRequest(pj.Spec.Refs.Org, pj.Spec.Refs.Repo, pj.Spec.Refs.Pulls[0].Number)
-	if err != nil {
-		return false, fmt.Errorf("getting pull request for pruned first-stage jobs of %s: %w", pj.Name, err)
-	}
-	if pr == nil {
-		return false, fmt.Errorf("empty pull request response for pruned first-stage jobs of %s", pj.Name)
-	}
-	if pr.State != github.PullRequestStateOpen || pr.Draft ||
-		pr.Head.SHA != pj.Spec.Refs.Pulls[0].SHA || pr.Base.Ref != pj.Spec.Refs.BaseRef {
-		return false, nil
+	if len(needsArchive) == 0 {
+		if current, err := firstStagePRMatches(ghc, pj); err != nil || !current {
+			return false, err
+		}
 	}
 	combined, err := ghc.GetCombinedStatus(pj.Spec.Refs.Org, pj.Spec.Refs.Repo, pj.Spec.Refs.Pulls[0].SHA)
 	if err != nil {
@@ -566,13 +559,30 @@ func checkFirstStageComplete(ctx context.Context, pjLister ctrlruntimeclient.Rea
 	if combined.SHA != pj.Spec.Refs.Pulls[0].SHA {
 		return false, nil
 	}
-	states := make(map[string]string, len(combined.Statuses))
+	statuses := make(map[string]github.Status, len(combined.Statuses))
 	for _, status := range combined.Statuses {
-		states[status.Context] = status.State
+		statuses[status.Context] = status
 	}
 	for _, presubmit := range missing {
-		if states[presubmit.Context] != github.StatusSuccess {
+		if statuses[presubmit.Context].State != github.StatusSuccess {
 			return false, nil
+		}
+	}
+	if len(needsArchive) != 0 {
+		archiveCtx, cancel := context.WithTimeout(ctx, archiveLookupTimeout)
+		defer cancel()
+		for _, presubmit := range needsArchive {
+			job, err := presubmits.readArchivedJob(archiveCtx, statuses[presubmit.Context].TargetURL, refs, presubmit.Name)
+			if err != nil {
+				return false, fmt.Errorf("verifying archived prowjob for %s: %w", presubmit.Name, err)
+			}
+			if !matchesArchivedSuccess(job, presubmit, refs) {
+				return false, nil
+			}
+		}
+		// A push or retarget during the archive reads invalidates this proof.
+		if current, err := firstStagePRMatches(ghc, pj); err != nil || !current {
+			return false, err
 		}
 	}
 	// The GitHub methods above do not accept ctx.
@@ -580,4 +590,18 @@ func checkFirstStageComplete(ctx context.Context, pjLister ctrlruntimeclient.Rea
 		return false, fmt.Errorf("checking first-stage completion after GitHub lookups: %w", err)
 	}
 	return true, nil
+}
+
+// firstStagePRMatches rejects stale recovery evidence for a closed, draft or changed PR.
+func firstStagePRMatches(ghc minimalGhClient, pj *v1.ProwJob) (bool, error) {
+	refs := pj.Spec.Refs
+	pr, err := ghc.GetPullRequest(refs.Org, refs.Repo, refs.Pulls[0].Number)
+	if err != nil {
+		return false, fmt.Errorf("getting pull request for pruned first-stage jobs of %s: %w", pj.Name, err)
+	}
+	if pr == nil {
+		return false, fmt.Errorf("empty pull request response for pruned first-stage jobs of %s", pj.Name)
+	}
+	return pr.State == github.PullRequestStateOpen && !pr.Draft &&
+		pr.Head.SHA == refs.Pulls[0].SHA && pr.Base.Ref == refs.BaseRef, nil
 }

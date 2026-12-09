@@ -62,6 +62,7 @@ type options struct {
 	webhookSecretFile        string
 	agentic                  agenticOptions
 	gateAuthorization        gateAuthorizationOptions
+	publicJobArchiveBucket   string
 }
 
 func (o *options) validate() error {
@@ -85,6 +86,7 @@ func (o *options) parseArgs(fs *flag.FlagSet, args []string) error {
 	fs.StringVar(&o.configFile, "config-file", "", "Config file with list of enabled orgs and repos.")
 	fs.StringVar(&o.lgtmConfigFile, "lgtm-config-file", "", "Config file with list of enabled orgs and repos with second stage triggered by lgtm label.")
 	fs.StringVar(&o.webhookSecretFile, "hmac-secret-file", "/etc/webhook/hmac", "Path to the file containing the GitHub HMAC secret.")
+	fs.StringVar(&o.publicJobArchiveBucket, "public-prow-job-archive-bucket", "", "Optional public GCS bucket used by OpenShift Deck for archived ProwJobs.")
 	o.agentic.addFlags(fs)
 	o.gateAuthorization.addFlags(fs)
 
@@ -973,7 +975,12 @@ func main() {
 		return repos
 	}
 
+	archive, err := newPublicJobArchive(o.publicJobArchiveBucket)
+	if err != nil {
+		logger.WithError(err).Fatal("invalid public prow job archive configuration")
+	}
 	configDataProvider := NewConfigDataProvider(cfg, repoLister, logger.WithField("component", "config-data-provider"))
+	configDataProvider.readArchivedJob = archive
 	go configDataProvider.Run()
 
 	pipelineAutoCache := NewPipelineAutoCache()
