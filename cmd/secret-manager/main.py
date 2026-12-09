@@ -20,8 +20,8 @@ from util import is_login_error
 @click.option("--admin", is_flag=True, help="Execute with admin privileges.")
 def cli(admin: bool):
     """CLI tool to manage OpenShift CI secrets."""
-    if admin and click.get_current_context().invoked_subcommand not in ("list", "describe"):
-        raise click.UsageError("--admin is only supported for proxy-backed list and describe commands.")
+    if admin and click.get_current_context().invoked_subcommand not in ("list", "describe", "delete"):
+        raise click.UsageError("--admin is only supported for proxy-backed list, describe, and delete commands.")
 
 
 cli.add_command(login)

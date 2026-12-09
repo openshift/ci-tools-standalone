@@ -125,23 +125,22 @@ class CommandsTest(unittest.TestCase):
                 self.assert_index_untouched(client)
 
     def test_delete(self):
-        for name, delete_error, want_exit, want_output in [
-            ("existing secret is deleted", None, 0, "successfully deleted"),
-            ("missing secret is reported", NotFound("missing"), 1, "does not exist"),
-            ("missing permission is reported", PermissionDenied("denied"), 1, "don't have permission to delete"),
-            ("expired login is passed on to main", ServiceUnavailable(EXPIRED_LOGIN), 1, ""),
+        for name, status, want_exit, want_output in [
+            ("secret is deleted without confirmation", 204, 0, "successfully deleted"),
+            ("missing secret is reported", 404, 1, "does not exist"),
+            ("missing permission is reported", 403, 1, "don't have permission to delete"),
+            ("invalid target is reported", 400, 1, "HTTP 400"),
+            ("backend failure is reported", 500, 1, "HTTP 500"),
+            ("redirect is not success", 301, 1, "HTTP 301"),
         ]:
-            with self.subTest(name=name):
-                client = fake_client()
-                client.delete_secret.side_effect = delete_error
-                result = self.run_command(delete_command, "delete", ["-c", "my-collection", "aws/key"], client)
+            with self.subTest(name=name), patch("proxy_client.delete") as request:
+                request.return_value.status_code = status
+                result = CliRunner().invoke(delete_command, ["-c", "my-collection", "aws/prod/key"])
                 self.assertEqual(result.exit_code, want_exit, result.output)
                 self.assertIn(want_output, result.output)
-                self.assertEqual(isinstance(result.exception, ServiceUnavailable), isinstance(delete_error, ServiceUnavailable))
-                client.delete_secret.assert_called_once_with(
-                    name=f"projects/openshift-ci-secrets/secrets/{SECRET_ID}"
-                )
-                self.assert_index_untouched(client)
+                self.assertTrue(result.output.startswith("Deleting secret 'aws/prod/key'...\n"))
+                request.assert_called_once_with("/api/v1/collections/my-collection/secrets/aws/prod/key")
+                request.return_value.json.assert_not_called()
 
     def test_describe(self):
         payload = {

@@ -21,16 +21,22 @@ class MainTest(unittest.TestCase):
             {"name": "admin backend denial", "args": ["--admin", "list", "-c", "team"], "admin": True, "status": 403, "exit": 1, "error": "Admin access was denied"},
             {"name": "create still uses Google", "args": ["--admin", "create"], "exit": 2},
             {"name": "update still uses Google", "args": ["--admin", "update"], "exit": 2},
-            {"name": "delete still uses Google", "args": ["--admin", "delete"], "exit": 2},
+            {"name": "normal delete", "args": ["delete", "-c", "team", "aws/key"], "status": 204},
+            {"name": "admin delete", "args": ["--admin", "delete", "-c", "team", "aws/key"], "admin": True, "status": 204},
+            {"name": "admin delete denial", "args": ["--admin", "delete", "-c", "team", "aws/key"], "admin": True, "status": 403, "exit": 1, "error": "Admin access was denied"},
             {"name": "get-sa still uses Google", "args": ["--admin", "get-sa"], "exit": 2},
             {"name": "login is not an admin operation", "args": ["--admin", "login"], "exit": 2},
         ]
         for case in cases:
             with self.subTest(name=case["name"]), patch.dict(os.environ, {"SM_AUTH_DIR": "/unused"}), patch(
                 "proxy_auth.get_token", return_value="cached"
-            ) as token, patch("proxy_client.requests.get") as request, patch(
+            ) as token, patch("proxy_client.requests.get") as get, patch(
+                "proxy_client.requests.delete"
+            ) as delete, patch(
                 "google.cloud.secretmanager.SecretManagerServiceClient"
             ) as google:
+                is_delete = "delete" in case["args"]
+                request, other_request = (delete, get) if is_delete else (get, delete)
                 request.return_value = Mock(
                     status_code=case.get("status", 200),
                     json=Mock(return_value={"secrets": [], "metadata": {}}),
@@ -38,6 +44,7 @@ class MainTest(unittest.TestCase):
                 result = CliRunner().invoke(cli, case["args"])
                 self.assertEqual(result.exit_code, case.get("exit", 0), result.output)
                 google.assert_not_called()
+                other_request.assert_not_called()
                 if case.get("exit") == 2:
                     self.assertIn("--admin is only supported for proxy-backed", result.output)
                     token.assert_not_called()
@@ -48,6 +55,13 @@ class MainTest(unittest.TestCase):
                 if case.get("admin"):
                     headers["GSM-Admin"] = "true"
                 self.assertEqual(request.call_args.kwargs["headers"], headers)
+                if is_delete:
+                    request.assert_called_once_with(
+                        "https://gsm-proxy.ci.openshift.org/api/v1/collections/team/secrets/aws/key",
+                        headers=headers,
+                        timeout=30,
+                        allow_redirects=False,
+                    )
                 if "error" in case:
                     self.assertIn(case["error"], result.output)
 

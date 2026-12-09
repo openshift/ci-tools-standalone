@@ -14,7 +14,7 @@ import proxy_client
 
 
 class ProxyClientTest(unittest.TestCase):
-    def test_get(self):
+    def test_request(self):
         cases = [
             {"name": "normal request"},
             {"name": "explicit admin request", "admin": True},
@@ -24,11 +24,15 @@ class ProxyClientTest(unittest.TestCase):
             {"name": "backend error belongs to command", "status": 500},
             {"name": "outdated wrapper", "outdated": True, "error": "git pull"},
             {"name": "network failure", "request_error": requests.ConnectionError("private upstream detail"), "error": "network connection"},
+            {"name": "delete timeout does not retry", "method": "delete", "request_error": requests.Timeout("private upstream detail"), "error": "network connection"},
+            {"name": "delete with expired SSO", "method": "delete", "status": 401, "error": "Run the `login` command"},
         ]
         for case in cases:
+            method = case.get("method", "get")
+            send = getattr(proxy_client, method)
             with self.subTest(name=case["name"]), patch.dict(os.environ, {"SM_AUTH_DIR": "/unused"}), patch(
                 "proxy_auth.get_token", return_value="cached"
-            ) as token, patch("proxy_client.requests.get") as request:
+            ) as token, patch(f"proxy_client.requests.{method}") as request:
                 if case.get("outdated"):
                     del os.environ["SM_AUTH_DIR"]
                 response = Mock(status_code=case.get("status", 200))
@@ -39,13 +43,13 @@ class ProxyClientTest(unittest.TestCase):
                 with root, click.Context(click.Command("describe"), parent=root):
                     if "error" in case:
                         with self.assertRaises(click.ClickException) as caught:
-                            proxy_client.get("/api/v1/collections/team/secrets/aws/key")
+                            send("/api/v1/collections/team/secrets/aws/key")
                         self.assertIn(case["error"], str(caught.exception))
                         if case.get("admin") and case.get("status") == 403:
                             self.assertEqual(str(caught.exception), case["error"])
                         self.assertNotIn("private upstream detail", str(caught.exception))
                     else:
-                        self.assertIs(proxy_client.get("/api/v1/collections/team/secrets/aws/key"), response)
+                        self.assertIs(send("/api/v1/collections/team/secrets/aws/key"), response)
                 if case.get("outdated"):
                     token.assert_not_called()
                     request.assert_not_called()
