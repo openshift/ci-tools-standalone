@@ -347,7 +347,7 @@ func (c *RetestController) atLeastOneRequiredJob(candidates map[string]tide.Pull
 func query(config config.Getter, gc githubClient, usesGitHubAppsAuth bool, logger *logrus.Entry) (map[string]tide.PullRequest, error) {
 	prs := make(map[string]tide.PullRequest)
 	var errs []error
-	for i, query := range config().Tide.Queries {
+	for i, query := range config().Tide.ResolvedQueries() {
 
 		// Use org-sharded queries only when GitHub apps auth is in use
 		var queries map[string]string
