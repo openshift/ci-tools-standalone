@@ -10,7 +10,17 @@ PROXY_URL = "https://gsm-proxy.ci.openshift.org"
 
 
 def get(path: str):
-    """get returns the proxy response for an API path using the user's SSO token."""
+    """get retrieves an API path using the user's SSO token."""
+    return _request(requests.get, path)
+
+
+def delete(path: str):
+    """delete sends a DELETE request for an API path using the user's SSO token."""
+    return _request(requests.delete, path)
+
+
+def _request(send, path: str):
+    """_request sends an authenticated request and returns the proxy response."""
     if "SM_AUTH_DIR" not in os.environ:
         raise click.ClickException(
             "Your hack/secret-manager.sh is outdated. Run `git pull` in your openshift/release checkout, then retry."
@@ -21,7 +31,7 @@ def get(path: str):
     if context is not None and context.find_root().params.get("admin", False):
         headers["GSM-Admin"] = "true"
     try:
-        response = requests.get(
+        response = send(
             PROXY_URL + path,
             headers=headers,
             timeout=30,
@@ -29,7 +39,7 @@ def get(path: str):
         )
     except requests.RequestException as error:
         raise click.ClickException(
-            "Could not reach the secret service. Check your network connection, then retry."
+            "Did not receive a response from the secret service. Check your network connection."
         ) from error
     if response.status_code == 401:
         raise click.ClickException(

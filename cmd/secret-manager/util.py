@@ -118,7 +118,7 @@ def validate_group_name(_ctx, _param, value):
     - Required (cannot be empty)
     - Can contain single underscores (_)
     - Cannot contain double underscores (__)
-    - Cannot start or end with underscore
+    - Cannot start or end with underscore, and no segment between slashes can either
     - Can contain forward slashes (/) for hierarchy
     - Only letters, numbers, dashes, underscores, slashes
     """
@@ -146,6 +146,9 @@ def validate_group_name(_ctx, _param, value):
             f"May only contain letters, numbers, dashes, an underscore, or slashes. "
             f"Invalid characters: {', '.join(repr(c) for c in sorted(invalid_chars))}"
         )
+
+    if any(segment.startswith("_") or segment.endswith("_") for segment in value.split("/")):
+        raise click.BadParameter("Group segments cannot start or end with an underscore")
 
     return value
 
