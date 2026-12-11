@@ -19,7 +19,7 @@ class MainTest(unittest.TestCase):
             {"name": "admin list", "args": ["--admin", "list", "-c", "team"], "admin": True},
             {"name": "admin describe", "args": ["--admin", "describe", "-c", "team", "aws/key"], "admin": True},
             {"name": "admin backend denial", "args": ["--admin", "list", "-c", "team"], "admin": True, "status": 403, "exit": 1, "error": "Admin access was denied"},
-            {"name": "create still uses Google", "args": ["--admin", "create"], "exit": 2},
+            {"name": "admin create", "args": ["--admin", "create", "-c", "team", "aws/key", "-l", "value"], "admin": True, "status": 201},
             {"name": "update still uses Google", "args": ["--admin", "update"], "exit": 2},
             {"name": "normal delete", "args": ["delete", "-c", "team", "aws/key"], "status": 204},
             {"name": "admin delete", "args": ["--admin", "delete", "-c", "team", "aws/key"], "admin": True, "status": 204},
@@ -32,30 +32,38 @@ class MainTest(unittest.TestCase):
                 "proxy_auth.get_token", return_value="cached"
             ) as token, patch("proxy_client.requests.get") as get, patch(
                 "proxy_client.requests.delete"
-            ) as delete, patch(
+            ) as delete, patch("proxy_client.requests.post") as post, patch(
                 "google.cloud.secretmanager.SecretManagerServiceClient"
             ) as google:
-                is_delete = "delete" in case["args"]
-                request, other_request = (delete, get) if is_delete else (get, delete)
+                senders = {"delete": delete, "create": post}
+                args = case["args"]
+                command = args[1] if args[0] == "--admin" else args[0]
+                request = senders.get(command, get)
+                # create checks that the secret is absent before sending it.
+                used = [get, post] if command == "create" else [request]
+                get.return_value = Mock(status_code=404)
                 request.return_value = Mock(
                     status_code=case.get("status", 200),
                     json=Mock(return_value={"secrets": [], "metadata": {}}),
                 )
-                result = CliRunner().invoke(cli, case["args"])
+                result = CliRunner().invoke(cli, args, input="dptp\nnone\nnone\n")
                 self.assertEqual(result.exit_code, case.get("exit", 0), result.output)
                 google.assert_not_called()
-                other_request.assert_not_called()
+                for other_request in (get, delete, post):
+                    if other_request not in used:
+                        other_request.assert_not_called()
                 if case.get("exit") == 2:
                     self.assertIn("--admin is only supported for proxy-backed", result.output)
                     token.assert_not_called()
                     request.assert_not_called()
                     continue
-                token.assert_called_once_with()
+                self.assertEqual(token.call_count, len(used))
                 headers = {"Authorization": "Bearer cached"}
                 if case.get("admin"):
                     headers["GSM-Admin"] = "true"
-                self.assertEqual(request.call_args.kwargs["headers"], headers)
-                if is_delete:
+                for sender in used:
+                    self.assertEqual(sender.call_args.kwargs["headers"], headers)
+                if command == "delete":
                     request.assert_called_once_with(
                         "https://gsm-proxy.ci.openshift.org/api/v1/collections/team/secrets/aws/key",
                         headers=headers,

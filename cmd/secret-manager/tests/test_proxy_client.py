@@ -26,10 +26,16 @@ class ProxyClientTest(unittest.TestCase):
             {"name": "network failure", "request_error": requests.ConnectionError("private upstream detail"), "error": "network connection"},
             {"name": "delete timeout does not retry", "method": "delete", "request_error": requests.Timeout("private upstream detail"), "error": "network connection"},
             {"name": "delete with expired SSO", "method": "delete", "status": 401, "error": "Run the `login` command"},
+            {"name": "post sends JSON", "method": "post", "status": 201},
+            {"name": "post timeout does not retry", "method": "post", "request_error": requests.Timeout("private upstream detail"), "error": "network connection"},
         ]
         for case in cases:
             method = case.get("method", "get")
             send = getattr(proxy_client, method)
+            path = "/api/v1/collections/team/secrets"
+            body = {"path": "aws/key", "payload": "dmFsdWU=", "metadata": {"jira_project": "dptp"}}
+            args = (path, body) if method == "post" else (path + "/aws/key",)
+            request_kwargs = {"json": body} if method == "post" else {}
             with self.subTest(name=case["name"]), patch.dict(os.environ, {"SM_AUTH_DIR": "/unused"}), patch(
                 "proxy_auth.get_token", return_value="cached"
             ) as token, patch(f"proxy_client.requests.{method}") as request:
@@ -43,13 +49,13 @@ class ProxyClientTest(unittest.TestCase):
                 with root, click.Context(click.Command("describe"), parent=root):
                     if "error" in case:
                         with self.assertRaises(click.ClickException) as caught:
-                            send("/api/v1/collections/team/secrets/aws/key")
+                            send(*args)
                         self.assertIn(case["error"], str(caught.exception))
                         if case.get("admin") and case.get("status") == 403:
                             self.assertEqual(str(caught.exception), case["error"])
                         self.assertNotIn("private upstream detail", str(caught.exception))
                     else:
-                        self.assertIs(send("/api/v1/collections/team/secrets/aws/key"), response)
+                        self.assertIs(send(*args), response)
                 if case.get("outdated"):
                     token.assert_not_called()
                     request.assert_not_called()
@@ -59,10 +65,11 @@ class ProxyClientTest(unittest.TestCase):
                 if case.get("admin"):
                     headers["GSM-Admin"] = "true"
                 request.assert_called_once_with(
-                    "https://gsm-proxy.ci.openshift.org/api/v1/collections/team/secrets/aws/key",
+                    "https://gsm-proxy.ci.openshift.org" + args[0],
                     headers=headers,
                     timeout=30,
                     allow_redirects=False,
+                    **request_kwargs,
                 )
 
 

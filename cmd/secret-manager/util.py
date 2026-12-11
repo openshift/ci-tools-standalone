@@ -293,38 +293,6 @@ def get_group_collections() -> dict[str, list[str]]:
     return result
 
 
-def get_collections() -> set[str]:
-    """
-    Returns a set of all existing collections.
-
-    Returns:
-        set[str]: A set containing all secret collections.
-    """
-    collections_dict = get_group_collections()
-    collections_set = set()
-
-    for _, collections in collections_dict.items():
-        collections_set.update(collections)  # More efficient than loop
-
-    return collections_set
-
-
-def check_if_collection_exists(collection: str) -> bool:
-    """
-    Verifies that the collection exists in the configuration file
-    in the release repository (source of truth).
-
-    Args:
-        collection (str): Name of the collection to check.
-
-    Returns:
-        bool: True if collection is one of the defined collections
-        in the configuration file, False otherwise.
-    """
-    collections_set = get_collections()
-    return collection in collections_set
-
-
 def destroy_previous_versions(
     client: secretmanager.SecretManagerServiceClient,
     secret_path: str,
