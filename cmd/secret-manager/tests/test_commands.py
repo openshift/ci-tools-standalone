@@ -1,5 +1,6 @@
 """Test secret-manager commands with mocked Google and proxy requests."""
 
+import base64
 import json
 import os
 import sys
@@ -9,10 +10,12 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
+import click
 from click.testing import CliRunner
-from google.api_core.exceptions import DeadlineExceeded, InvalidArgument, NotFound, PermissionDenied, RetryError, ServiceUnavailable
+from google.api_core.exceptions import DeadlineExceeded, NotFound, PermissionDenied, RetryError, ServiceUnavailable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from commands.create import COLLECTION_DOCS, MAX_PAYLOAD_BYTES
 from commands.create import create as create_command
 from commands.delete import delete as delete_command
 from commands.describe import describe as describe_command
@@ -29,6 +32,15 @@ def fake_client():
     client = MagicMock()
     client.secret_path.side_effect = lambda project, secret: f"projects/{project}/secrets/{secret}"
     return client
+
+
+def network_failure(error):
+    """network_failure returns a proxy_client stub that fails as proxy_client does when a request gets no response."""
+    def send(*_):
+        raise click.ClickException(
+            "Did not receive a response from the secret service. Check your network connection."
+        ) from error
+    return send
 
 
 class CommandsTest(unittest.TestCase):
@@ -50,49 +62,89 @@ class CommandsTest(unittest.TestCase):
         client.access_secret_version.assert_not_called()
 
     def test_create(self):
-        for name, args, get_error, add_error, delete_error, want_exit, want_output, want_created, want_deleted in [
-            ("new secret is created", ["-l", "value"], NotFound("missing"), None, None,
-             0, "created successfully", True, False),
-            ("existing secret is rejected", ["-l", "value"], None, None, None,
-             1, "already exists", False, False),
-            ("missing permission is reported", ["-l", "value"], PermissionDenied("denied"), None, None,
-             1, "Insufficient permissions", False, False),
-            ("missing file is rejected before creating the secret", ["-f", "/nonexistent/secret.txt"],
-             NotFound("missing"), None, None, 2, "does not exist", False, False),
-            ("failed version add removes the empty secret", ["-l", "value"], NotFound("missing"),
-             InvalidArgument("too large"), None, 1, "Please try again", True, True),
-            ("failed cleanup asks the user to delete the secret", ["-l", "value"], NotFound("missing"),
-             InvalidArgument("too large"), PermissionDenied("denied"), 1,
-             "Run 'delete -c my-collection aws/key'", True, True),
-        ]:
-            with self.subTest(name=name):
-                client = fake_client()
-                client.get_secret.side_effect = get_error
-                client.create_secret.return_value.name = f"projects/openshift-ci-secrets/secrets/{SECRET_ID}"
-                client.add_secret_version.side_effect = add_error
-                client.delete_secret.side_effect = delete_error
-                result = self.run_command(
+        cases = [
+            {
+                "name": "literal and all metadata with Jira normalized to lowercase",
+                "input": "DPTP\nRotate quarterly\nTEAM-123\n",
+                "metadata": {
+                    "jira_project": "dptp",
+                    "rotation_instructions": "Rotate quarterly",
+                    "request_information": "TEAM-123",
+                },
+            },
+            {"name": "binary file and no annotations", "args": ["-f", "secret.bin"], "payload": "AP8K"},
+            {
+                "name": "Jira cannot be skipped",
+                "input": "NONE\ndptp\nnone\nnone\n",
+                "output": "A Jira project is required",
+            },
+            {"name": "secret created concurrently", "status": 409, "exit": 1, "proxy_error": "the secret already exists"},
+            {"name": "missing permission", "status": 403, "exit": 1, "proxy_error": "you are not a member of a rover group that owns this secret collection"},
+            {"name": "invalid metadata", "status": 400, "exit": 1, "proxy_error": "the secret metadata is invalid"},
+            {"name": "oversized request", "status": 413, "exit": 1, "proxy_error": "the request body must not exceed 256 KiB"},
+            {"name": "server failure", "status": 500, "exit": 1, "proxy_error": "the request could not be completed", "hint": True},
+            {"name": "initial write failure", "status": 500, "exit": 1, "proxy_error": "the secret was created, but writing its initial value could not be confirmed", "hint": True},
+            {"name": "non-JSON gateway error", "status": 502, "exit": 1, "json_error": ValueError("private gateway detail"), "output": "HTTP 502", "hint": True},
+            {"name": "unusable error field", "status": 500, "exit": 1, "proxy_error": "private\nupstream details", "output": "HTTP 500", "hint": True},
+            {"name": "missing error field", "status": 500, "exit": 1, "output": "HTTP 500", "hint": True},
+            {"name": "redirect is not success", "status": 307, "exit": 1, "output": "HTTP 307"},
+            {"name": "request timeout", "post_error": requests.Timeout("private upstream detail"), "exit": 1, "output": "Did not receive a response", "hint": True},
+            {"name": "existing secret is rejected before prompting", "preflight": 200, "exit": 1, "output": "already exists in collection 'my-collection'", "stage": "get"},
+            {"name": "missing permission is rejected before prompting", "preflight": 403, "exit": 1, "output": COLLECTION_DOCS, "stage": "get"},
+            {"name": "failed existence check", "preflight": 503, "exit": 1, "output": "Failed to check whether secret 'aws/prod/key' exists (HTTP 503)", "stage": "get"},
+            {"name": "maximum payload size", "args": ["-f", "max.bin"], "payload": base64.b64encode(bytes(MAX_PAYLOAD_BYTES)).decode("ascii")},
+            {"name": "oversized payload", "args": ["-f", "big.bin"], "exit": 1, "output": "between 1 byte and 64 KiB", "stage": "payload"},
+            {"name": "empty payload", "args": ["-f", "empty.bin"], "exit": 1, "output": "between 1 byte and 64 KiB", "stage": "payload"},
+            {"name": "missing file", "args": ["-f", "missing.txt"], "exit": 2, "output": "does not exist", "stage": "payload"},
+        ]
+        runner = CliRunner()
+        for case in cases:
+            with self.subTest(name=case["name"]), runner.isolated_filesystem(), patch(
+                "proxy_client.get"
+            ) as get, patch("proxy_client.post") as post:
+                Path("secret.bin").write_bytes(b"\x00\xff\n")
+                Path("max.bin").write_bytes(bytes(MAX_PAYLOAD_BYTES))
+                Path("big.bin").write_bytes(bytes(MAX_PAYLOAD_BYTES + 1))
+                Path("empty.bin").write_bytes(b"")
+                get.return_value.status_code = case.get("preflight", 404)
+                status = case.get("status", 201)
+                post.return_value.status_code = status
+                post.return_value.json.return_value = {"error": case["proxy_error"]} if "proxy_error" in case else {}
+                post.return_value.json.side_effect = case.get("json_error")
+                if "post_error" in case:
+                    post.side_effect = network_failure(case["post_error"])
+                result = runner.invoke(
                     create_command,
-                    "create",
-                    ["-c", "my-collection", "aws/key", *args],
-                    client,
-                    check_if_collection_exists=True,
-                    prompt_for_labels={},
-                    prompt_for_annotations={},
+                    ["-c", "my-collection", "aws/prod/key", *case.get("args", ["-l", "value"])],
+                    input=case.get("input", "dptp\nnone\nnone\n"),
                 )
-                self.assertEqual(result.exit_code, want_exit, result.output)
-                self.assertIn(want_output, result.output)
-                self.assertEqual(client.create_secret.called, want_created)
-                self.assertEqual(client.add_secret_version.call_count, int(want_created))
-                if want_created:
-                    self.assertEqual(client.create_secret.call_args.kwargs["request"]["secret_id"], SECRET_ID)
-                if want_deleted:
-                    client.delete_secret.assert_called_once_with(
-                        name=f"projects/openshift-ci-secrets/secrets/{SECRET_ID}"
-                    )
+                self.assertEqual(result.exit_code, case.get("exit", 0), result.output)
+                self.assertIn(case.get("output", case.get("proxy_error", "created successfully")), result.output)
+                self.assertNotIn("private", result.output)
+                hint = "Run 'describe -c my-collection aws/prod/key' to check; if it exists, run 'delete -c my-collection aws/prod/key'"
+                if case.get("hint"):
+                    self.assertIn(hint, result.output)
                 else:
-                    client.delete_secret.assert_not_called()
-                self.assert_index_untouched(client)
+                    self.assertNotIn(hint, result.output)
+                stage = case.get("stage")
+                if stage == "payload":
+                    get.assert_not_called()
+                else:
+                    get.assert_called_once_with("/api/v1/collections/my-collection/secrets/aws/prod/key")
+                if stage is not None:
+                    self.assertNotIn("Jira project", result.output)
+                    post.assert_not_called()
+                    continue
+                post.assert_called_once_with(
+                    "/api/v1/collections/my-collection/secrets",
+                    {
+                        "path": "aws/prod/key",
+                        "payload": case.get("payload", "dmFsdWU="),
+                        "metadata": case.get("metadata", {"jira_project": "dptp"}),
+                    },
+                )
+                if "post_error" not in case:
+                    self.assertEqual(post.return_value.json.call_count, int(400 <= status < 600))
 
     def test_update(self):
         for name, get_error, want_exit, want_output in [

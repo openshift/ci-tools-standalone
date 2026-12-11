@@ -19,7 +19,12 @@ def delete(path: str):
     return _request(requests.delete, path)
 
 
-def _request(send, path: str):
+def post(path: str, body: dict):
+    """post sends a JSON request to an API path using the user's SSO token."""
+    return _request(requests.post, path, json=body)
+
+
+def _request(send, path: str, **kwargs):
     """_request sends an authenticated request and returns the proxy response."""
     if "SM_AUTH_DIR" not in os.environ:
         raise click.ClickException(
@@ -36,6 +41,7 @@ def _request(send, path: str):
             headers=headers,
             timeout=30,
             allow_redirects=False,
+            **kwargs,
         )
     except requests.RequestException as error:
         raise click.ClickException(
