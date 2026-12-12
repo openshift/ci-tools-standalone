@@ -25,6 +25,9 @@ func agenticRetryFor(err error) agenticRetryInfo {
 	if err == nil {
 		return agenticRetryInfo{}
 	}
+	if status, ok := err.(archiveHTTPError); ok {
+		return agenticRetryInfo{transient: retryableAgenticHTTPStatus(int(status))}
+	}
 	var result agenticRetryInfo
 	switch err {
 	case context.DeadlineExceeded, io.EOF, io.ErrUnexpectedEOF,
