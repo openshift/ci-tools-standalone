@@ -19,9 +19,6 @@ from util import (
 # A user can type this at either annotation prompt to leave that annotation unset.
 NOT_APPLICABLE = "none"
 
-# MAX_PAYLOAD_BYTES is the largest secret value Google Secret Manager accepts.
-MAX_PAYLOAD_BYTES = 64 * 1024
-
 COLLECTION_DOCS = "https://docs.ci.openshift.org/docs/how-tos/adding-a-new-secret-to-ci/"
 
 
@@ -58,8 +55,6 @@ def create(collection: str, secret_path: str, from_file: str, from_literal: str)
     """
     validate_secret_source(from_file, from_literal)
     payload = create_payload(from_file, from_literal)
-    if not 1 <= len(payload) <= MAX_PAYLOAD_BYTES:
-        raise click.ClickException("Secret data must be between 1 byte and 64 KiB.")
     check_secret_absent(collection, secret_path)
 
     click.echo(
@@ -89,15 +84,7 @@ def create(collection: str, secret_path: str, from_file: str, from_literal: str)
             ) from error.__cause__
         raise
     if response.status_code != 201:
-        reason = f"HTTP {response.status_code}"
-        if 400 <= response.status_code < 600:
-            try:
-                message = response.json()["error"]
-            except (KeyError, TypeError, ValueError):
-                pass
-            else:
-                if isinstance(message, str) and message.isprintable() and message.strip():
-                    reason = message.strip()
+        reason = proxy_client.error_reason(response)
         message = f"Failed to create secret '{secret_path}': {reason}"
         if response.status_code >= 500:
             message += f". {recovery_hint(collection, secret_path)}"

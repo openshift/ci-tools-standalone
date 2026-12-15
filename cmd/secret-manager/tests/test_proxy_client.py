@@ -1,5 +1,6 @@
 """Test authenticated proxy requests without network access or credentials."""
 
+import base64
 import os
 from pathlib import Path
 import sys
@@ -27,15 +28,23 @@ class ProxyClientTest(unittest.TestCase):
             {"name": "delete timeout does not retry", "method": "delete", "request_error": requests.Timeout("private upstream detail"), "error": "network connection"},
             {"name": "delete with expired SSO", "method": "delete", "status": 401, "error": "Run the `login` command"},
             {"name": "post sends JSON", "method": "post", "status": 201},
+            {"name": "put sends JSON", "method": "put"},
             {"name": "post timeout does not retry", "method": "post", "request_error": requests.Timeout("private upstream detail"), "error": "network connection"},
         ]
+        secrets = "/api/v1/collections/team/secrets"
+        secret = secrets + "/aws/key"
+        payload = base64.b64encode(bytes(range(3))).decode("ascii")
+        args_by_method = {
+            "get": (secret,),
+            "delete": (secret,),
+            "post": (secrets, {"path": "aws/key", "payload": payload, "metadata": {"jira_project": "dptp"}}),
+            "put": (secret, {"payload": payload}),
+        }
         for case in cases:
             method = case.get("method", "get")
             send = getattr(proxy_client, method)
-            path = "/api/v1/collections/team/secrets"
-            body = {"path": "aws/key", "payload": "dmFsdWU=", "metadata": {"jira_project": "dptp"}}
-            args = (path, body) if method == "post" else (path + "/aws/key",)
-            request_kwargs = {"json": body} if method == "post" else {}
+            args = args_by_method[method]
+            request_kwargs = {"json": args[1]} if len(args) == 2 else {}
             with self.subTest(name=case["name"]), patch.dict(os.environ, {"SM_AUTH_DIR": "/unused"}), patch(
                 "proxy_auth.get_token", return_value="cached"
             ) as token, patch(f"proxy_client.requests.{method}") as request:

@@ -12,17 +12,17 @@ import requests
 
 import click
 from click.testing import CliRunner
-from google.api_core.exceptions import DeadlineExceeded, NotFound, PermissionDenied, RetryError, ServiceUnavailable
+from google.api_core.exceptions import NotFound, PermissionDenied, RetryError, ServiceUnavailable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from commands.create import COLLECTION_DOCS, MAX_PAYLOAD_BYTES
+from commands.create import COLLECTION_DOCS
 from commands.create import create as create_command
 from commands.delete import delete as delete_command
 from commands.describe import describe as describe_command
 from commands.get_service_account import get_service_account as get_sa_command
 from commands.update import update as update_command
+from util import MAX_PAYLOAD_BYTES
 
-SECRET_ID = "my-collection__aws__key"
 # EXPIRED_LOGIN is the text Google reports for an expired or revoked login.
 EXPIRED_LOGIN = "Getting metadata from plugin failed with error: ('invalid_grant: Token has been expired or revoked.')"
 
@@ -54,12 +54,6 @@ class CommandsTest(unittest.TestCase):
                 stack.start()
                 self.addCleanup(stack.stop)
             return CliRunner().invoke(command, args)
-
-    def assert_index_untouched(self, client):
-        """assert_index_untouched fails if the command read or wrote an index secret."""
-        for call in client.mock_calls:
-            self.assertNotIn("____index", str(call))
-        client.access_secret_version.assert_not_called()
 
     def test_create(self):
         cases = [
@@ -147,34 +141,41 @@ class CommandsTest(unittest.TestCase):
                     self.assertEqual(post.return_value.json.call_count, int(400 <= status < 600))
 
     def test_update(self):
-        for name, get_error, want_exit, want_output in [
-            ("existing secret gets a new version", None, 0, "updated successfully"),
-            ("missing secret is reported", NotFound("missing"), 1, "does not exist in collection"),
-            ("missing permission is reported", PermissionDenied("denied"), 1, "don't have permission"),
-            ("other Google error is reported", DeadlineExceeded("slow"), 1, "Failed to access secret 'aws/key'"),
-            ("Google outage is not reported as a login problem", ServiceUnavailable("backend unavailable"), 1, "Failed to access secret 'aws/key'"),
-            ("expired login is passed on to main", ServiceUnavailable(EXPIRED_LOGIN), 1, ""),
-        ]:
-            with self.subTest(name=name):
-                client = fake_client()
-                client.get_secret.side_effect = get_error
-                result = self.run_command(
+        cleanup_warning = "the secret was updated, but previous versions could not be cleaned up"
+        cases = [
+            {"name": "existing secret gets a new version"},
+            {"name": "failed pruning warns without failing the update", "body": {"warning": cleanup_warning}, "output": cleanup_warning, "warning": True},
+            {"name": "missing secret is reported", "status": 404, "body": {"error": "the secret does not exist"}, "exit": 1, "output": "Secret 'aws/prod/key' does not exist in collection 'my-collection'."},
+            {"name": "forbidden response is shown", "status": 403, "body": {"error": "collection access denied"}, "exit": 1, "output": "collection access denied"},
+            {"name": "missing error message falls back to HTTP status", "status": 502, "exit": 1, "output": "HTTP 502"},
+            {"name": "maximum payload size", "args": ["-f", "max.bin"], "payload": base64.b64encode(bytes(MAX_PAYLOAD_BYTES)).decode("ascii")},
+            {"name": "oversized payload is rejected locally", "args": ["-f", "big.bin"], "exit": 1, "output": "between 1 byte and 64 KiB", "local": True},
+            {"name": "empty payload is rejected locally", "args": ["-f", "empty.bin"], "exit": 1, "output": "between 1 byte and 64 KiB", "local": True},
+        ]
+        runner = CliRunner()
+        for case in cases:
+            with self.subTest(name=case["name"]), runner.isolated_filesystem(), patch("proxy_client.put") as put:
+                Path("max.bin").write_bytes(bytes(MAX_PAYLOAD_BYTES))
+                Path("big.bin").write_bytes(bytes(MAX_PAYLOAD_BYTES + 1))
+                Path("empty.bin").write_bytes(b"")
+                put.return_value.status_code = case.get("status", 200)
+                put.return_value.json.return_value = case.get("body", {})
+                result = runner.invoke(
                     update_command,
-                    "update",
-                    ["-c", "my-collection", "aws/key", "-l", "value"],
-                    client,
-                    destroy_previous_versions=None,
+                    ["-c", "my-collection", "aws/prod/key", *case.get("args", ["-l", "value"])],
                 )
-                self.assertEqual(result.exit_code, want_exit, result.output)
-                self.assertIn(want_output, result.output)
-                self.assertEqual(client.add_secret_version.called, want_exit == 0)
-                self.assertEqual(isinstance(result.exception, ServiceUnavailable), want_output == "")
-                if want_exit == 0:
-                    self.assertEqual(
-                        client.add_secret_version.call_args.kwargs["parent"],
-                        f"projects/openshift-ci-secrets/secrets/{SECRET_ID}",
-                    )
-                self.assert_index_untouched(client)
+                self.assertEqual(result.exit_code, case.get("exit", 0), result.output)
+                self.assertIn(case.get("output", "updated successfully"), result.output)
+                if case.get("warning"):
+                    self.assertIn("updated successfully", result.output)
+                    self.assertIn(f"Warning: {cleanup_warning}", result.stderr)
+                if case.get("local"):
+                    put.assert_not_called()
+                    continue
+                put.assert_called_once_with(
+                    "/api/v1/collections/my-collection/secrets/aws/prod/key",
+                    {"payload": case.get("payload", "dmFsdWU=")},
+                )
 
     def test_delete(self):
         for name, status, want_exit, want_output in [

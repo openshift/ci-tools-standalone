@@ -24,6 +24,26 @@ def post(path: str, body: dict):
     return _request(requests.post, path, json=body)
 
 
+def put(path: str, body: dict):
+    """put sends a JSON PUT request using the user's SSO token."""
+    return _request(requests.put, path, json=body)
+
+
+def response_message(response, field: str) -> str:
+    """response_message returns a printable JSON message or an empty string."""
+    try:
+        message = response.json()[field]
+    except (KeyError, TypeError, ValueError):
+        return ""
+    return message.strip() if isinstance(message, str) and message.isprintable() else ""
+
+
+def error_reason(response) -> str:
+    """error_reason returns the proxy's error message or the HTTP status."""
+    message = response_message(response, "error") if 400 <= response.status_code < 600 else ""
+    return message or f"HTTP {response.status_code}"
+
+
 def _request(send, path: str, **kwargs):
     """_request sends an authenticated request and returns the proxy response."""
     if "SM_AUTH_DIR" not in os.environ:

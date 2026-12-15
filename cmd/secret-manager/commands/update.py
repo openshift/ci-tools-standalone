@@ -1,16 +1,12 @@
 # Ignore dynamic imports
 # pylint: disable=E0401, C0413
 
+import base64
+
 import click
-from google.api_core.exceptions import NotFound, PermissionDenied
-from google.cloud import secretmanager
-from google.cloud.secretmanager import SecretPayload
+import proxy_client
 from util import (
-    PROJECT_ID,
     create_payload,
-    destroy_previous_versions,
-    get_secret_name,
-    is_login_error,
     validate_collection,
     validate_path,
     validate_secret_source,
@@ -44,46 +40,18 @@ def update(collection: str, secret_path: str, from_file: str, from_literal: str)
     """
 
     validate_secret_source(from_file, from_literal)
-    client = secretmanager.SecretManagerServiceClient()
-
-    full_secret_path = client.secret_path(PROJECT_ID, get_secret_name(collection, secret_path))
-    try:
-        client.get_secret(request={"name": full_secret_path})
-    except PermissionDenied as e:
-        raise click.ClickException(
-            f"You don't have permission to access secrets in collection '{collection}'"
-        ) from e
-    except NotFound as e:
-        raise click.ClickException(
-            f"Secret '{secret_path}' does not exist in collection '{collection}'."
-        ) from e
-    except Exception as e:
-        if is_login_error(e):
-            raise  # reported by main
-        raise click.ClickException(
-            f"Failed to access secret '{secret_path}' in collection '{collection}': {e}."
-        ) from e
-
-    try:
-        new_version = client.add_secret_version(
-            parent=full_secret_path,
-            payload=SecretPayload(data=create_payload(from_file, from_literal)),
-        )
-    except PermissionDenied:
-        raise click.ClickException(
-            f"You don't have permission to update secrets in collection '{collection}'"
-        )
-    except Exception as e:
-        raise click.ClickException(
-            f"Failed to update secret '{secret_path}': {e}."
-        )
+    payload = create_payload(from_file, from_literal)
+    response = proxy_client.put(
+        f"/api/v1/collections/{collection}/secrets/{secret_path}",
+        {"payload": base64.b64encode(payload).decode("ascii")},
+    )
+    if response.status_code == 404:
+        raise click.ClickException(f"Secret '{secret_path}' does not exist in collection '{collection}'.")
+    if response.status_code != 200:
+        reason = proxy_client.error_reason(response)
+        raise click.ClickException(f"Failed to update secret '{secret_path}': {reason}")
 
     click.echo(f"Secret '{secret_path}' updated successfully.")
-
-    try:
-        destroy_previous_versions(client, full_secret_path, new_version.name)
-    except Exception as e:
-        click.echo(
-            f"Warning: secret '{secret_path}' was updated, but failed to clean up previous versions: {e}",
-            err=True,
-        )
+    warning = proxy_client.response_message(response, "warning")
+    if warning:
+        click.echo(f"Warning: {warning}", err=True)
