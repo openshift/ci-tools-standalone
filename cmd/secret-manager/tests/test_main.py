@@ -20,7 +20,7 @@ class MainTest(unittest.TestCase):
             {"name": "admin describe", "args": ["--admin", "describe", "-c", "team", "aws/key"], "admin": True},
             {"name": "admin backend denial", "args": ["--admin", "list", "-c", "team"], "admin": True, "status": 403, "exit": 1, "error": "Admin access was denied"},
             {"name": "admin create", "args": ["--admin", "create", "-c", "team", "aws/key", "-l", "value"], "admin": True, "status": 201},
-            {"name": "update still uses Google", "args": ["--admin", "update"], "exit": 2},
+            {"name": "admin update", "args": ["--admin", "update", "-c", "team", "aws/key", "-l", "value"], "admin": True},
             {"name": "normal delete", "args": ["delete", "-c", "team", "aws/key"], "status": 204},
             {"name": "admin delete", "args": ["--admin", "delete", "-c", "team", "aws/key"], "admin": True, "status": 204},
             {"name": "admin delete denial", "args": ["--admin", "delete", "-c", "team", "aws/key"], "admin": True, "status": 403, "exit": 1, "error": "Admin access was denied"},
@@ -32,10 +32,10 @@ class MainTest(unittest.TestCase):
                 "proxy_auth.get_token", return_value="cached"
             ) as token, patch("proxy_client.requests.get") as get, patch(
                 "proxy_client.requests.delete"
-            ) as delete, patch("proxy_client.requests.post") as post, patch(
+            ) as delete, patch("proxy_client.requests.post") as post, patch("proxy_client.requests.put") as put, patch(
                 "google.cloud.secretmanager.SecretManagerServiceClient"
             ) as google:
-                senders = {"delete": delete, "create": post}
+                senders = {"delete": delete, "create": post, "update": put}
                 args = case["args"]
                 command = args[1] if args[0] == "--admin" else args[0]
                 request = senders.get(command, get)
@@ -49,7 +49,7 @@ class MainTest(unittest.TestCase):
                 result = CliRunner().invoke(cli, args, input="dptp\nnone\nnone\n")
                 self.assertEqual(result.exit_code, case.get("exit", 0), result.output)
                 google.assert_not_called()
-                for other_request in (get, delete, post):
+                for other_request in (get, delete, post, put):
                     if other_request not in used:
                         other_request.assert_not_called()
                 if case.get("exit") == 2:

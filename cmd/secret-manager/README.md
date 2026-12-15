@@ -16,8 +16,8 @@ Access is controlled through Rover groups.
 - Built and published to `quay.io/openshift/ci-public:ci_secret-manager_latest`
 - Users run via wrapper script in `openshift/release` repo: `hack/secret-manager.sh`
 
-`list -c`, `describe`, `create`, and `delete` use the GSM proxy with SSO authentication.
-`update` and `get-sa` still access Google directly.
+`list -c`, `describe`, `create`, `update`, and `delete` use the GSM proxy with SSO authentication.
+`get-sa` still accesses Google directly.
 
 ## Usage
 
@@ -40,7 +40,7 @@ Users in the `openshift/release` repository run:
 ./hack/secret-manager.sh create -c my-collection aws/access-key-id -f ./secret.txt
 
 # Update a secret
-./hack/secret-manager.sh update
+./hack/secret-manager.sh update -c my-collection aws/access-key-id -f ./secret.txt
 
 # Delete a secret
 ./hack/secret-manager.sh delete -c my-collection aws/access-key-id

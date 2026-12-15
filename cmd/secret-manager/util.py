@@ -9,7 +9,6 @@ import requests
 import yaml
 from google.api_core.exceptions import RetryError, ServiceUnavailable
 from google.auth.exceptions import DefaultCredentialsError
-from google.cloud import secretmanager
 
 # Test Platform's project in GCP Secret Manager
 PROJECT_ID = "openshift-ci-secrets"
@@ -37,6 +36,9 @@ REQUEST_INFO = "request-information"
 # GCP limit for a secret name is 255 chars, 200 should be plenty
 # (we must also take into account the collection).
 SECRET_NAME_MAX_LENGTH = 200
+
+# MAX_PAYLOAD_BYTES is the largest secret value Google Secret Manager accepts.
+MAX_PAYLOAD_BYTES = 64 * 1024
 
 
 def is_login_error(error: Exception) -> bool:
@@ -227,6 +229,7 @@ def validate_secret_source(from_file: str, from_literal: str):
 def create_payload(from_file: str, from_literal: str) -> bytes:
     """
     Creates a secret payload from either a literal string or a file.
+    The payload must be between 1 byte and MAX_PAYLOAD_BYTES.
 
     Args:
         from_file (str): Path to the file containing the secret data.
@@ -237,10 +240,16 @@ def create_payload(from_file: str, from_literal: str) -> bytes:
 
     Raises:
         click.UsageError: If reading the file fails.
+        click.ClickException: If the payload is empty or too large.
     """
-    if from_literal != "":
-        return from_literal.encode("UTF-8")
+    payload = from_literal.encode("UTF-8") if from_literal != "" else read_payload_file(from_file)
+    if not 1 <= len(payload) <= MAX_PAYLOAD_BYTES:
+        raise click.ClickException("Secret data must be between 1 byte and 64 KiB.")
+    return payload
 
+
+def read_payload_file(from_file: str) -> bytes:
+    """read_payload_file returns the contents of the regular file at from_file."""
     try:
         # Resolve the path and check if it's readable
         resolved_path = os.path.realpath(from_file)
@@ -291,29 +300,3 @@ def get_group_collections() -> dict[str, list[str]]:
             result[group_name] = sorted(collections)
 
     return result
-
-
-def destroy_previous_versions(
-    client: secretmanager.SecretManagerServiceClient,
-    secret_path: str,
-    current_version_name: str,
-):
-    """
-    Destroys enabled secret versions to prevent cost accumulation, keeping only the
-    current version and the one immediately preceding it as a rollback fallback.
-
-    Args:
-        client (secretmanager.SecretManagerServiceClient): Secret Manager client.
-        secret_path (str): Full resource path of the secret.
-        current_version_name (str): Name of the version to keep.
-    """
-    previous_versions = []
-    for v in client.list_secret_versions(
-        request={"parent": secret_path, "filter": "state:ENABLED"}
-    ):
-        if v.name != current_version_name:
-            previous_versions.append(v)
-
-    previous_versions.sort(key=lambda version: version.create_time, reverse=True)
-    for v in previous_versions[1:]:
-        client.destroy_secret_version(request={"name": v.name})
