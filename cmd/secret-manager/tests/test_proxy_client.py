@@ -1,5 +1,6 @@
 """Test authenticated proxy requests without network access or credentials."""
 
+import base64
 import os
 from pathlib import Path
 import sys
@@ -32,11 +33,12 @@ class ProxyClientTest(unittest.TestCase):
         ]
         secrets = "/api/v1/collections/team/secrets"
         secret = secrets + "/aws/key"
+        payload = base64.b64encode(bytes(range(3))).decode("ascii")
         args_by_method = {
             "get": (secret,),
             "delete": (secret,),
-            "post": (secrets, {"path": "aws/key", "payload": "dmFsdWU=", "metadata": {"jira_project": "dptp"}}),
-            "put": (secret, {"payload": "dmFsdWU="}),
+            "post": (secrets, {"path": "aws/key", "payload": payload, "metadata": {"jira_project": "dptp"}}),
+            "put": (secret, {"payload": payload}),
         }
         for case in cases:
             method = case.get("method", "get")
