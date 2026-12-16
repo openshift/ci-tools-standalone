@@ -318,13 +318,17 @@ Custom Chai logins also need separate gate-marking permission.
    and restart do not create another gate, reopen completion or refresh the timeout.
    A new SHA can start a new handoff under these same manual or automatic rules.
    Explicit mode changes and retargeting retain their existing ownership rules.
-2. Any new comment from a configured Chai author after readiness and within the timeout
-   cancels it; no acknowledgement command or HEAD is needed. The gate stays pending.
+2. A new comment from a configured Chai author within the response window cancels
+   fallback only if its first line matches the selection header for this revision:
+   `` Chai test selection for `<full HEAD SHA>` → `<base branch>` `` (also accepts `->`).
+   The controller checks only the header, so an empty selection counts too.
+   Risk assessments, other comments and selections for another revision leave
+   the timer running. The gate stays pending until dispatch is marked complete.
 3. Chai owns test selection, context publication and dispatch. It marks completion
    with `/pipeline mark-pipeline-gate <HEAD>` after native job contexts block merging.
    The controller does not parse plans, validate jobs or wait for their results.
 
-Without a Chai comment, the controller returns to traditional selection and `/test`
+Without a matching selection, the controller returns to traditional selection and `/test`
 dispatch for this revision, using the current auto, manual, or LGTM trigger.
 Chai must respect the response deadline and must not dispatch after fallback or opt-out;
 Late comments do not reclaim dispatch, and late completion commands are rejected.

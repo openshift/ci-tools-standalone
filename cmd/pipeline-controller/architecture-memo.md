@@ -23,11 +23,11 @@ agentic mode. Chai owns second-stage execution unless a response timeout or
   new handoff under the same manual or automatic rules; mode-switch and retarget ownership
   rules still apply. Removing approval preserves an existing gate and its timer.
   Successful readiness dispatch starts a 20-minute wait for Chai.
-- Any new comment from a configured Chai author during the wait cancels the response timeout,
-  but leaves the gate pending. No message within 20 minutes hands second-stage
-  dispatch to the traditional workflow; the gate turns green only after dispatch succeeds.
-  No acknowledgement command or HEAD is needed. Old comments do not cancel a new wait;
-  late comments do not reclaim dispatch after timeout fallback or opt-out.
+- A configured Chai author claims dispatch by posting a test selection whose first
+  line names the current HEAD and base during the wait. Only this header cancels
+  the response timeout. Other personas can use the same login without claiming
+  dispatch. The gate stays pending. Without a claim within 20 minutes, traditional
+  scheduling takes over. Late selections cannot reclaim dispatch after fallback or opt-out.
 - Chai owns second-stage selection and dispatch. It ensures selected job
   contexts block merging before marking the gate; success does not mean
   tests passed. Pipeline-controller neither reads plans nor verifies job lists.

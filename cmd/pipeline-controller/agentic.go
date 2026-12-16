@@ -139,10 +139,20 @@ func pullRefs(org, repo string, pr *github.PullRequest) *v1.Refs {
 		Pulls: []v1.Pull{{Number: pr.Number, SHA: pr.Head.SHA}}}
 }
 
+// matchesSelectionHeader recognizes Chai's dispatch claim without interpreting
+// the plan. Other personas post comments under the same GitHub login.
+func (s *agenticState) matchesSelectionHeader(body string) bool {
+	first, _, _ := strings.Cut(strings.TrimSpace(body), "\n")
+	header := strings.TrimSpace(first)
+	return header == fmt.Sprintf("Chai test selection for `%s` → `%s`", s.head, s.base) ||
+		header == fmt.Sprintf("Chai test selection for `%s` -> `%s`", s.head, s.base)
+}
+
 func (a *agenticController) cancelResponseTimeout(s *agenticState, comment *github.IssueComment) {
 	if comment != nil && a.trustedChai(comment.User.Login) && comment.ID > 0 && s.ready && !s.traditionalMode() &&
-		!s.waitingUntil.IsZero() && !comment.CreatedAt.Before(s.publishedAt) && !comment.CreatedAt.After(s.waitingUntil) {
-		s.waitingUntil = time.Time{} // Any new Chai comment is a response, not dispatch completion.
+		!s.waitingUntil.IsZero() && !comment.CreatedAt.Before(s.publishedAt) && !comment.CreatedAt.After(s.waitingUntil) &&
+		s.matchesSelectionHeader(comment.Body) {
+		s.waitingUntil = time.Time{}
 		s.progress.replied = true
 	}
 }
@@ -342,7 +352,7 @@ func (a *agenticController) publishReadiness(work agenticWork, s *agenticState, 
 			return false, err
 		}
 	}
-	next := traditionalCheck(refs, "queued", "", fmt.Sprintf("Chai handoff requested. Any new Chai comment within %s cancels traditional fallback. The gate stays pending until `/pipeline mark-pipeline-gate %s`. Individual test contexts gate results.", a.options.timeout, s.head))
+	next := traditionalCheck(refs, "queued", "", fmt.Sprintf("Chai handoff requested. Only a Chai test selection for this HEAD and base within %s cancels traditional fallback. The gate stays pending until `/pipeline mark-pipeline-gate %s`. Individual test contexts gate results.", a.options.timeout, s.head))
 	next.Output.Title = agenticCheckTitle
 	s.fresh, s.publishedAt = false, a.currentTime().Truncate(time.Second)
 	id, err := a.gh.CreateCheckRun(work.org, work.repo, next)
