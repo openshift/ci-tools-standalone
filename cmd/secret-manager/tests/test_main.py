@@ -24,8 +24,8 @@ class MainTest(unittest.TestCase):
             {"name": "normal delete", "args": ["delete", "-c", "team", "aws/key"], "status": 204},
             {"name": "admin delete", "args": ["--admin", "delete", "-c", "team", "aws/key"], "admin": True, "status": 204},
             {"name": "admin delete denial", "args": ["--admin", "delete", "-c", "team", "aws/key"], "admin": True, "status": 403, "exit": 1, "error": "Admin access was denied"},
-            {"name": "get-sa still uses Google", "args": ["--admin", "get-sa"], "exit": 2},
-            {"name": "login is not an admin operation", "args": ["--admin", "login"], "exit": 2},
+            {"name": "admin get-sa", "args": ["--admin", "get-sa", "-c", "team"], "admin": True},
+            {"name": "admin flag does not affect login", "args": ["--admin", "login"]},
         ]
         for case in cases:
             with self.subTest(name=case["name"]), patch.dict(os.environ, {"SM_AUTH_DIR": "/unused"}), patch(
@@ -34,17 +34,19 @@ class MainTest(unittest.TestCase):
                 "proxy_client.requests.delete"
             ) as delete, patch("proxy_client.requests.post") as post, patch("proxy_client.requests.put") as put, patch(
                 "google.cloud.secretmanager.SecretManagerServiceClient"
-            ) as google:
+            ) as google, patch("proxy_auth.login") as login:
                 senders = {"delete": delete, "create": post, "update": put}
                 args = case["args"]
                 command = args[1] if args[0] == "--admin" else args[0]
                 request = senders.get(command, get)
                 # create checks that the secret is absent before sending it.
                 used = [get, post] if command == "create" else [request]
+                if command == "login":
+                    used = []
                 get.return_value = Mock(status_code=404)
                 request.return_value = Mock(
                     status_code=case.get("status", 200),
-                    json=Mock(return_value={"secrets": [], "metadata": {}}),
+                    json=Mock(return_value={"secrets": [], "metadata": {}, "payload": "e30="}),
                 )
                 result = CliRunner().invoke(cli, args, input="dptp\nnone\nnone\n")
                 self.assertEqual(result.exit_code, case.get("exit", 0), result.output)
@@ -52,11 +54,10 @@ class MainTest(unittest.TestCase):
                 for other_request in (get, delete, post, put):
                     if other_request not in used:
                         other_request.assert_not_called()
-                if case.get("exit") == 2:
-                    self.assertIn("--admin is only supported for proxy-backed", result.output)
-                    token.assert_not_called()
-                    request.assert_not_called()
-                    continue
+                if command == "login":
+                    login.assert_called_once_with()
+                else:
+                    login.assert_not_called()
                 self.assertEqual(token.call_count, len(used))
                 headers = {"Authorization": "Bearer cached"}
                 if case.get("admin"):

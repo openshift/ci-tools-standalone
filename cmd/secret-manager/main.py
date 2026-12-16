@@ -17,11 +17,9 @@ from util import is_login_error
 
 
 @click.group()
-@click.option("--admin", is_flag=True, help="Execute with admin privileges.")
-def cli(admin: bool):
+@click.option("--admin", is_flag=True, help="Request admin privileges for proxy operations.")
+def cli(admin: bool):  # pylint: disable=unused-argument
     """CLI tool to manage OpenShift CI secrets."""
-    if admin and click.get_current_context().invoked_subcommand not in ("list", "describe", "create", "update", "delete"):
-        raise click.UsageError("--admin is only supported for proxy-backed list, describe, create, update, and delete commands.")
 
 
 cli.add_command(login)
