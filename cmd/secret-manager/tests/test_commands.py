@@ -12,7 +12,6 @@ import requests
 
 import click
 from click.testing import CliRunner
-from google.api_core.exceptions import NotFound, PermissionDenied, RetryError, ServiceUnavailable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from commands.create import COLLECTION_DOCS
@@ -22,17 +21,6 @@ from commands.describe import describe as describe_command
 from commands.get_service_account import get_service_account as get_sa_command
 from commands.update import update as update_command
 from util import MAX_PAYLOAD_BYTES
-
-# EXPIRED_LOGIN is the text Google reports for an expired or revoked login.
-EXPIRED_LOGIN = "Getting metadata from plugin failed with error: ('invalid_grant: Token has been expired or revoked.')"
-
-
-def fake_client():
-    """fake_client returns a mocked Secret Manager client that builds resource paths."""
-    client = MagicMock()
-    client.secret_path.side_effect = lambda project, secret: f"projects/{project}/secrets/{secret}"
-    return client
-
 
 def network_failure(error):
     """network_failure returns a proxy_client stub that fails as proxy_client does when a request gets no response."""
@@ -44,16 +32,7 @@ def network_failure(error):
 
 
 class CommandsTest(unittest.TestCase):
-    """Exercise create, update, and delete without Google credentials."""
-
-    def run_command(self, command, module, args, client, **patches):
-        """run_command invokes a command with a fake Secret Manager client."""
-        with patch(f"commands.{module}.secretmanager.SecretManagerServiceClient", return_value=client):
-            for name, value in patches.items():
-                stack = patch(f"commands.{module}.{name}", return_value=value)
-                stack.start()
-                self.addCleanup(stack.stop)
-            return CliRunner().invoke(command, args)
+    """Exercise secret-manager commands without credentials."""
 
     def test_create(self):
         cases = [
@@ -285,21 +264,43 @@ class CommandsTest(unittest.TestCase):
                     ))
 
     def test_get_service_account(self):
-        for name, access_error, want_exit in [
-            ("key is printed", None, 0),
-            ("expired login is passed on to main", ServiceUnavailable(EXPIRED_LOGIN), 1),
-            ("retry timeout after an expired login is passed on", RetryError("timeout", ServiceUnavailable(EXPIRED_LOGIN)), 1),
-        ]:
-            with self.subTest(name=name):
-                client = fake_client()
-                client.access_secret_version.side_effect = access_error
-                client.access_secret_version.return_value.payload.data = b'{"type": "service_account"}'
-                result = self.run_command(get_sa_command, "get_service_account", ["-c", "my-collection"], client)
-                self.assertEqual(result.exit_code, want_exit, result.output)
-                if access_error is None:
-                    self.assertIn('"service_account"', result.output)
+        cases = [
+            {"name": "JSON credentials are pretty printed", "payload": b'{"type":"service_account"}',
+             "output": '{\n  "type": "service_account"\n}\n'},
+            {"name": "non-JSON credentials are printed as text", "payload": b"example", "output": "example\n"},
+            {"name": "expired SSO login", "status": 401, "error": "Run the `login` command"},
+            {"name": "access denied", "status": 403, "error": "don't have permission"},
+            {"name": "missing credentials", "status": 404, "error": "credentials not found"},
+            {"name": "backend failure", "status": 500, "error": "HTTP 500"},
+            {"name": "redirect", "status": 302, "error": "HTTP 302"},
+            {"name": "missing payload", "body": {}, "error": "invalid response"},
+            {"name": "invalid encoding", "body": {"payload": "private!"}, "error": "invalid response"},
+            {"name": "invalid UTF-8", "payload": b"\xff", "error": "invalid response"},
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]), patch.dict(os.environ, {"SM_AUTH_DIR": "/unused"}), patch(
+                "proxy_auth.get_token", return_value="cached"
+            ), patch("proxy_client.requests.get") as get:
+                response = MagicMock(status_code=case.get("status", 200))
+                response.json.return_value = case.get("body", {
+                    "payload": base64.b64encode(case.get("payload", b"private!")).decode("ascii"),
+                    "error": "private!",
+                })
+                get.return_value = response
+                result = CliRunner().invoke(get_sa_command, ["-c", "psalajova-first-secret"])
+                get.assert_called_once_with(
+                    "https://gsm-proxy.ci.openshift.org/api/v1/collections/psalajova-first-secret/updater-service-account",
+                    headers={"Authorization": "Bearer cached"},
+                    timeout=30,
+                    allow_redirects=False,
+                )
+                if "error" in case:
+                    self.assertEqual(result.exit_code, 1, result.output)
+                    self.assertIn(case["error"], result.output)
+                    self.assertNotIn("private!", result.output)
                 else:
-                    self.assertIs(result.exception, access_error)
+                    self.assertEqual(result.exit_code, 0, result.output)
+                    self.assertEqual(result.output, case["output"])
 
 
 if __name__ == "__main__":

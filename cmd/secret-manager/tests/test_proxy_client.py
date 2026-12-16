@@ -31,14 +31,14 @@ class ProxyClientTest(unittest.TestCase):
             {"name": "put sends JSON", "method": "put"},
             {"name": "post timeout does not retry", "method": "post", "request_error": requests.Timeout("private upstream detail"), "error": "network connection"},
         ]
-        secrets = "/api/v1/collections/team/secrets"
-        secret = secrets + "/aws/key"
+        collection_endpoint = "/api/v1/collections/team/secrets"
+        item_endpoint = collection_endpoint + "/aws/key"
         payload = base64.b64encode(bytes(range(3))).decode("ascii")
         args_by_method = {
-            "get": (secret,),
-            "delete": (secret,),
-            "post": (secrets, {"path": "aws/key", "payload": payload, "metadata": {"jira_project": "dptp"}}),
-            "put": (secret, {"payload": payload}),
+            "get": (item_endpoint,),
+            "delete": (item_endpoint,),
+            "post": (collection_endpoint, {"path": "aws/key", "payload": payload, "metadata": {"jira_project": "dptp"}}),
+            "put": (item_endpoint, {"payload": payload}),
         }
         for case in cases:
             method = case.get("method", "get")

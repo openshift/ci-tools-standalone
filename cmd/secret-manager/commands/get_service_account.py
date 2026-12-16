@@ -1,18 +1,12 @@
 # Ignore dynamic imports
 # pylint: disable=E0401, C0413
 
+import base64
 import json
 
 import click
-from google.api_core.exceptions import NotFound, PermissionDenied
-from google.cloud import secretmanager
-from util import (
-    PROJECT_ID,
-    UPDATER_SA_SECRET_NAME,
-    get_secret_name,
-    is_login_error,
-    validate_collection,
-)
+import proxy_client
+from util import validate_collection
 
 
 @click.command(name="get-sa")
@@ -25,30 +19,30 @@ from util import (
     callback=validate_collection,
 )
 def get_service_account(collection: str):
-    """Retrieve the service account associated with a secret collection."""
-
-    client = secretmanager.SecretManagerServiceClient()
-    secret_id = get_secret_name(collection, UPDATER_SA_SECRET_NAME)
-    name = client.secret_version_path(PROJECT_ID, secret_id, "latest")
-
-    try:
-        response = client.access_secret_version(request={"name": name})
-    except PermissionDenied:
+    """Print the updater service account credentials for a collection."""
+    response = proxy_client.get(
+        f"/api/v1/collections/{collection}/updater-service-account"
+    )
+    if response.status_code == 403:
         raise click.ClickException(
-            f"No updater service account is configured for collection '{collection}'"
+            f"You don't have permission to access secrets in collection '{collection}'."
         )
-    except NotFound:
+    if response.status_code == 404:
         raise click.ClickException(
             f"Service account credentials not found for collection '{collection}'"
         )
-    except Exception as e:
-        if is_login_error(e):
-            raise  # reported by main
+    if response.status_code != 200:
         raise click.ClickException(
-            f"Failed to access service account credentials for collection '{collection}': {e}"
-        ) from e
+            f"Failed to access service account credentials for collection '{collection}' (HTTP {response.status_code})."
+        )
 
-    payload = response.payload.data.decode("UTF-8")
+    try:
+        encoded = response.json()["payload"]
+        if not isinstance(encoded, str) or not encoded:
+            raise ValueError("missing payload")
+        payload = base64.b64decode(encoded, validate=True).decode("UTF-8")
+    except (KeyError, TypeError, ValueError):
+        raise click.ClickException("Received an invalid response from the secret service.") from None
 
     try:
         parsed = json.loads(payload)
