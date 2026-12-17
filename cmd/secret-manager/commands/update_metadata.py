@@ -3,7 +3,19 @@
 
 import click
 import proxy_client
-from util import validate_collection, validate_path
+from util import NOT_APPLICABLE, validate_collection, validate_path
+
+
+def annotation_change(_ctx, _param, value: str | None) -> str | None:
+    """Return the annotation value, an empty string to clear it, or None if omitted."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        raise click.BadParameter(f"enter a value or '{NOT_APPLICABLE}' to clear it.")
+    if value.lower() == NOT_APPLICABLE:
+        return ""
+    return value
 
 
 @click.command("update-metadata")
@@ -21,11 +33,13 @@ from util import validate_collection, validate_path
 @click.option("--jira-project", help="New Jira project key, for example DPTP. Cannot be cleared.")
 @click.option(
     "--rotation-instructions",
-    help="New rotation instructions. Pass an empty string to clear them.",
+    help=f"New rotation instructions. Use '{NOT_APPLICABLE}' to clear them.",
+    callback=annotation_change,
 )
 @click.option(
     "--request-information",
-    help="New request information. Pass an empty string to clear it.",
+    help=f"New request information. Use '{NOT_APPLICABLE}' to clear it.",
+    callback=annotation_change,
 )
 def update_metadata(
     collection: str,

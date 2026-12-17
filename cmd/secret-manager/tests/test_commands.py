@@ -160,7 +160,10 @@ class CommandsTest(unittest.TestCase):
     def test_update_metadata(self):
         cases = [
             {"name": "update one field", "args": ["--request-information", "DPTP-123"], "patch": {"request_information": "DPTP-123"}},
-            {"name": "clear one field and update the other", "args": ["--request-information=", "--rotation-instructions", "Annually"], "patch": {"request_information": "", "rotation_instructions": "Annually"}},
+            {"name": "clear one field and update the other", "args": ["--request-information=none", "--rotation-instructions", "Annually"], "patch": {"request_information": "", "rotation_instructions": "Annually"}},
+            {"name": "clear rotation with mixed case", "args": ["--rotation-instructions", " NONE "], "patch": {"rotation_instructions": ""}},
+            {"name": "reject empty request information", "args": ["--request-information="], "exit": 2, "output": "enter a value or 'none'"},
+            {"name": "reject blank rotation instructions", "args": ["--rotation-instructions", "  "], "exit": 2, "output": "enter a value or 'none'"},
             {"name": "normalize Jira project", "args": ["--jira-project", " DPTP "], "patch": {"jira_project": "dptp"}},
             {"name": "update Jira project with an annotation", "args": ["--jira-project=ART", "--request-information=Ticket"], "patch": {"jira_project": "art", "request_information": "Ticket"}},
             {"name": "no changes", "args": [], "exit": 2, "output": "Specify --jira-project, --rotation-instructions, or --request-information"},

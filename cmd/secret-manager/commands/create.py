@@ -8,6 +8,7 @@ import click
 import proxy_client
 import requests
 from util import (
+    NOT_APPLICABLE,
     REQUEST_INFO,
     ROTATION_INSTRUCTIONS,
     create_payload,
@@ -15,9 +16,6 @@ from util import (
     validate_path,
     validate_secret_source,
 )
-
-# A user can type this at either annotation prompt to leave that annotation unset.
-NOT_APPLICABLE = "none"
 
 COLLECTION_DOCS = "https://docs.ci.openshift.org/docs/how-tos/adding-a-new-secret-to-ci/"
 

@@ -33,6 +33,9 @@ ROTATION_INSTRUCTIONS = "rotation-instructions"
 #   to help trace who to contact in case of problems.
 REQUEST_INFO = "request-information"
 
+# Users enter this value to leave an annotation unset or clear it.
+NOT_APPLICABLE = "none"
+
 # GCP limit for a secret name is 255 chars, 200 should be plenty
 # (we must also take into account the collection).
 SECRET_NAME_MAX_LENGTH = 200
