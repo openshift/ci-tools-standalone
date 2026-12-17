@@ -3,7 +3,20 @@
 
 import click
 import proxy_client
-from util import NOT_APPLICABLE, validate_collection, validate_path
+from util import NOT_APPLICABLE, is_valid_jira_label, validate_collection, validate_path
+
+
+def jira_project_change(_ctx, _param, value: str | None) -> str | None:
+    """Return the normalized Jira project label, or None if omitted."""
+    if value is None:
+        return None
+    label = value.strip().lower()
+    if not is_valid_jira_label(label):
+        raise click.BadParameter(
+            "enter a Jira project key of 1–63 letters, digits, or hyphens. "
+            "It must start with a letter, must not end with a hyphen, and cannot be 'none'."
+        )
+    return label
 
 
 def annotation_change(_ctx, _param, value: str | None) -> str | None:
@@ -30,7 +43,11 @@ def annotation_change(_ctx, _param, value: str | None) -> str | None:
 @click.argument(
     "secret_path", required=True, callback=validate_path, metavar="SECRET_PATH"
 )
-@click.option("--jira-project", help="New Jira project key, for example DPTP. Cannot be cleared.")
+@click.option(
+    "--jira-project",
+    help="New Jira project key, for example DPTP. Cannot be cleared.",
+    callback=jira_project_change,
+)
 @click.option(
     "--rotation-instructions",
     help=f"New rotation instructions. Use '{NOT_APPLICABLE}' to clear them.",
@@ -49,11 +66,10 @@ def update_metadata(
     request_information: str | None,
 ):
     """Update a secret's metadata."""
-    project_label = jira_project.strip().lower() if jira_project is not None else None
     changes = {
         key: value
         for key, value in (
-            ("jira_project", project_label),
+            ("jira_project", jira_project),
             ("rotation_instructions", rotation_instructions),
             ("request_information", request_information),
         )

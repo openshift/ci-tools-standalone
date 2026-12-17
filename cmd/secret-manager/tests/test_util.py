@@ -4,7 +4,12 @@ import sys
 import unittest
 from pathlib import Path
 
-from google.api_core.exceptions import NotFound, PermissionDenied, RetryError, ServiceUnavailable
+from google.api_core.exceptions import (
+    NotFound,
+    PermissionDenied,
+    RetryError,
+    ServiceUnavailable,
+)
 from google.auth.exceptions import DefaultCredentialsError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,14 +22,40 @@ EXPIRED_LOGIN = "Getting metadata from plugin failed with error: ('invalid_grant
 class UtilTest(unittest.TestCase):
     """Exercise util helpers without Google credentials."""
 
+    def test_is_valid_jira_label(self):
+        for name, value, want in [
+            ("single letter", "a", True),
+            ("hyphen and digit", "dptp-2", True),
+            ("maximum length", "a" * 63, True),
+            ("too long", "a" * 64, False),
+            ("empty", "", False),
+            ("leading digit", "2dptp", False),
+            ("trailing hyphen", "dptp-", False),
+            ("reserved value", "none", False),
+        ]:
+            with self.subTest(name=name):
+                self.assertEqual(util.is_valid_jira_label(value), want)
+
     def test_is_login_error(self):
         for name, error, want in [
             ("missing credentials", DefaultCredentialsError("none"), True),
             ("expired or revoked login", ServiceUnavailable(EXPIRED_LOGIN), True),
             ("Google outage", ServiceUnavailable("backend unavailable"), False),
-            ("retry timeout after an expired login", RetryError("timeout", ServiceUnavailable(EXPIRED_LOGIN)), True),
-            ("retry timeout after a Google outage", RetryError("timeout", ServiceUnavailable("backend unavailable")), False),
-            ("retry timeout after another error", RetryError("timeout", NotFound("missing")), False),
+            (
+                "retry timeout after an expired login",
+                RetryError("timeout", ServiceUnavailable(EXPIRED_LOGIN)),
+                True,
+            ),
+            (
+                "retry timeout after a Google outage",
+                RetryError("timeout", ServiceUnavailable("backend unavailable")),
+                False,
+            ),
+            (
+                "retry timeout after another error",
+                RetryError("timeout", NotFound("missing")),
+                False,
+            ),
             ("missing permission", PermissionDenied("denied"), False),
             ("unrelated error", ValueError("bad"), False),
         ]:

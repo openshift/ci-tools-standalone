@@ -58,6 +58,15 @@ def is_login_error(error: Exception) -> bool:
     return isinstance(error, DefaultCredentialsError)
 
 
+def is_valid_jira_label(value: str) -> bool:
+    """Return whether value is a valid normalized Jira project label."""
+    return (
+        value != NOT_APPLICABLE
+        and 1 <= len(value) <= 63
+        and bool(re.fullmatch(r"[a-z]([-a-z0-9]*[a-z0-9])?", value))
+    )
+
+
 def validate_collection(_ctx, _param, value):
     if value == "":
         return value
@@ -152,8 +161,12 @@ def validate_group_name(_ctx, _param, value):
             f"Invalid characters: {', '.join(repr(c) for c in sorted(invalid_chars))}"
         )
 
-    if any(segment.startswith("_") or segment.endswith("_") for segment in value.split("/")):
-        raise click.BadParameter("Group segments cannot start or end with an underscore")
+    if any(
+        segment.startswith("_") or segment.endswith("_") for segment in value.split("/")
+    ):
+        raise click.BadParameter(
+            "Group segments cannot start or end with an underscore"
+        )
 
     return value
 
@@ -245,7 +258,11 @@ def create_payload(from_file: str, from_literal: str) -> bytes:
         click.UsageError: If reading the file fails.
         click.ClickException: If the payload is empty or too large.
     """
-    payload = from_literal.encode("UTF-8") if from_literal != "" else read_payload_file(from_file)
+    payload = (
+        from_literal.encode("UTF-8")
+        if from_literal != ""
+        else read_payload_file(from_file)
+    )
     if not 1 <= len(payload) <= MAX_PAYLOAD_BYTES:
         raise click.ClickException("Secret data must be between 1 byte and 64 KiB.")
     return payload
