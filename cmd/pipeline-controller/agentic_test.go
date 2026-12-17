@@ -554,6 +554,11 @@ func TestAgenticLGTMRemovalPreservesGateButNewRevisionWaits(t *testing.T) {
 	}
 }
 
+// selectionHeader identifies the fixture's current revision, even for an empty selection.
+func (f *agenticFixture) selectionHeader() string {
+	return fmt.Sprintf("Chai test selection for `%s` → `%s`", f.gh.pr.Head.SHA, f.gh.pr.Base.Ref)
+}
+
 func TestAgenticReadinessAndCompletion(t *testing.T) {
 	for _, mode := range []string{"auto", "manual", "lgtm"} {
 		t.Run(mode, func(t *testing.T) {
@@ -566,7 +571,7 @@ func TestAgenticReadinessAndCompletion(t *testing.T) {
 			if mode == "auto" {
 				f.passFirstStage()
 			}
-			f.reconcile(t, &github.IssueComment{ID: 90, Body: "Chai has not seen readiness yet.",
+			f.reconcile(t, &github.IssueComment{ID: 90, Body: f.selectionHeader(),
 				User: github.User{Login: "chai[bot]"}, CreatedAt: f.now})
 			if mode == "manual" {
 				f.reconcile(t, f.command(95, "required"))
@@ -579,7 +584,7 @@ func TestAgenticReadinessAndCompletion(t *testing.T) {
 			f.now = f.now.Add(time.Minute)
 			f.reconcile(t, nil)
 			require.Equal(t, deadline, f.state().waitingUntil)
-			ack := &github.IssueComment{ID: 100, Body: "Chai is reviewing this PR.",
+			ack := &github.IssueComment{ID: 100, Body: f.selectionHeader(),
 				User: github.User{Login: "chai[bot]"}, CreatedAt: f.now}
 			f.reconcile(t, ack)
 			require.True(t, f.state().waitingUntil.IsZero())
@@ -600,17 +605,33 @@ func TestAgenticReadinessAndCompletion(t *testing.T) {
 }
 
 func TestAgenticChaiCommentResponse(t *testing.T) {
-	for _, scenario := range []string{"plain", "help", "human", "edited", "old", "late"} {
+	for _, scenario := range []string{"selection", "empty", "risk", "wrong-head", "wrong-base", "quoted", "suffix", "plain", "help", "human", "edited", "old", "late"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newAgenticFixture(t, "manual")
 			f.passFirstStage()
 			f.reconcile(t, f.command(1, "required"))
 			deadline, gate, writes := f.state().waitingUntil, f.gh.checks[0], f.gh.checkAttempts
 			f.now = f.now.Add(time.Minute)
-			comment := github.IssueComment{ID: 100, Body: "Looking at this PR.", User: github.User{Login: "chai[bot]"}, CreatedAt: f.now}
+			comment := github.IssueComment{ID: 100, Body: f.selectionHeader(), User: github.User{Login: "chai[bot]"}, CreatedAt: f.now}
 			event := github.IssueCommentEvent{Action: github.IssueCommentActionCreated, Repo: f.gh.pr.Base.Repo,
 				Issue: github.Issue{Number: f.work.number, PullRequest: &struct{}{}}, Comment: comment}
 			switch scenario {
+			case "selection":
+				event.Comment.Body += "\n\n- `e2e`\n\nReason: coverage.\n\n/test e2e"
+			case "empty":
+				event.Comment.Body = strings.Replace(f.selectionHeader(), "→", "->", 1) + "\r\n\r\nNone.\r\n\r\nReason: docs only."
+			case "risk":
+				event.Comment.Body = strings.Replace(f.selectionHeader(), "test selection", "risk assessment", 1)
+			case "wrong-head":
+				event.Comment.Body = strings.Replace(f.selectionHeader(), f.gh.pr.Head.SHA, strings.Repeat("b", 40), 1)
+			case "wrong-base":
+				event.Comment.Body = strings.Replace(f.selectionHeader(), "main", "release", 1)
+			case "quoted":
+				event.Comment.Body = "Previous selection:\n" + f.selectionHeader()
+			case "suffix":
+				event.Comment.Body += " (example)"
+			case "plain":
+				event.Comment.Body = "Looking at this PR."
 			case "help":
 				event.Comment.Body = "/pipeline help"
 			case "human":
@@ -631,7 +652,7 @@ func TestAgenticChaiCommentResponse(t *testing.T) {
 				require.True(t, f.a.processNext(context.Background()))
 			}
 			switch scenario {
-			case "plain", "help":
+			case "selection", "empty":
 				require.True(t, f.state().waitingUntil.IsZero())
 			case "late":
 				require.True(t, f.state().timedOut, "a late comment cannot cancel fallback even before timer delivery")
@@ -679,10 +700,17 @@ func TestAgenticResponseTimeoutUsesTraditionalTrigger(t *testing.T) {
 				f.reconcile(t, f.command(1, "required"))
 			}
 			f.reconcile(t, nil)
-			f.now = f.state().waitingUntil
+			deadline := f.state().waitingUntil
 			if tc.mode == "lgtm" {
-				f.gh.pr.Labels = nil // Fallback must wait if approval was removed after handoff.
+				// HyperShift #10593: another persona posted during the handoff window.
+				f.gh.pr.Labels = nil
+				f.now = f.now.Add(10 * time.Minute)
+				f.reconcile(t, &github.IssueComment{ID: 2, User: github.User{Login: "chai[bot]"}, CreatedAt: f.now,
+					Body: fmt.Sprintf("Chai risk assessment for `%s` → `main`", f.gh.pr.Head.SHA)})
+				require.Equal(t, deadline, f.state().waitingUntil)
+				require.False(t, f.state().progress.replied)
 			}
+			f.now = deadline
 			f.gh.beforeComment = func(body string) {
 				if strings.Contains(body, "/test e2e") {
 					require.NotEqual(t, "success", f.gh.checks[0].Conclusion)
@@ -1232,9 +1260,6 @@ func TestAgenticCommandRevisionAndTrust(t *testing.T) {
 			switch scenario {
 			case "early", "optional-head", "explicit-head":
 				require.Equal(t, "success", f.gh.checks[0].Conclusion)
-			case "chai-not-allowlisted":
-				require.NotEqual(t, "success", f.gh.checks[0].Conclusion)
-				require.True(t, f.state().waitingUntil.IsZero(), "the comment is still a Chai response")
 			default:
 				require.NotEqual(t, "success", f.gh.checks[0].Conclusion)
 				require.False(t, f.state().waitingUntil.IsZero())
@@ -1406,7 +1431,7 @@ func TestAgenticFreshReadinessRetryDoesNotDuplicateCreation(t *testing.T) {
 			f.a.reader = errorLister{}
 			var comment *github.IssueComment
 			if reply {
-				comment = &github.IssueComment{ID: 300, Body: "Chai is reviewing this PR.", User: github.User{Login: "chai[bot]"}, CreatedAt: f.now}
+				comment = &github.IssueComment{ID: 300, Body: f.selectionHeader(), User: github.User{Login: "chai[bot]"}, CreatedAt: f.now}
 			}
 			f.reconcile(t, comment)
 			require.Len(t, f.gh.checks, 2, "retry must reuse the queued check, not start Chai twice")
@@ -1456,7 +1481,7 @@ func TestAgenticRetiredGateCannotAuthorizeChaiReadinessAfterRestart(t *testing.T
 	mark := f.command(400, "mark-pipeline-gate")
 	mark.User.Login = "chai[bot]"
 	f.reconcile(t, mark)
-	ack := &github.IssueComment{ID: 500, Body: "Chai is reviewing this PR.",
+	ack := &github.IssueComment{ID: 500, Body: f.selectionHeader(),
 		User: github.User{Login: "chai[bot]"}, CreatedAt: f.now}
 	f.reconcile(t, ack)
 	require.Len(t, f.gh.checks, 1)

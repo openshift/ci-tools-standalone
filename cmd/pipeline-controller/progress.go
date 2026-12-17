@@ -155,12 +155,12 @@ func (v progressView) copy() (now, next, hint string) {
 		if v.phase == progressChai {
 			hint = "A trusted user can switch to Traditional with `/pipeline skip-agentic-mode`."
 			if !v.deadline.IsZero() {
-				return "Waiting for Chai to reply.", "If Chai doesn't reply before the timeout, Traditional takes over.", hint
+				return "Waiting for Chai's test selection.", "If Chai doesn't post a selection before the timeout, Traditional takes over.", hint
 			}
 			if v.replied {
-				return "Chai replied, but the gate is still pending. There is no automatic fallback after a reply.", "Check Chai's latest comment and look for runs in the **PR status table** below.", hint
+				return "Chai posted its test selection. The gate is still pending and there is no automatic fallback after selection.", "Check Chai's test selection and look for runs in the **PR status table** below.", hint
 			}
-			return "The Chai gate is pending. No response deadline was recovered.", "Check Chai's latest comment and the **PR status table** below.", hint
+			return "The Chai gate is pending. No response deadline was recovered.", "Check Chai's test selection and the **PR status table** below.", hint
 		}
 		hint = "A trusted user can notify Chai now with `/pipeline required`."
 		if v.trigger == progressManual {
@@ -223,7 +223,7 @@ func (a *agenticController) publishProgress(work agenticWork, pr *github.PullReq
 	traditional := s.traditionalMode()
 	v := waitingProgress(cfg, pr, !traditional)
 	if s.timedOut {
-		v.recovery = "Chai did not reply before fallback; Traditional took over."
+		v.recovery = "Chai did not post a selection in time. Traditional took over."
 	} else if s.optOut {
 		v.recovery = "Traditional scheduling is enabled for this PR."
 	} else if s.traditional {

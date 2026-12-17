@@ -25,8 +25,8 @@ func TestProgressCopy(t *testing.T) {
 		{name: "LGTM handoff does not wait for stage one", view: progressView{trigger: progressLGTM, satisfied: true, chai: true}, want: []string{"Waiting to notify Chai."}, omit: "Waiting for stage 1"},
 		{name: "traditional LGTM dispatch does not wait for stage one", view: progressView{trigger: progressLGTM, satisfied: true}, want: []string{"Waiting to request stage-2 jobs."}, omit: "Waiting for stage 1"},
 		{name: "auto override still needs stage one", view: waitingProgress(RepoConfig{Trigger: "lgtm"}, &github.PullRequest{Labels: []github.Label{{Name: PipelineAutoLabel}}}, true), want: []string{"Auto enabled", "class trigger done", "class wait here", "Waiting for stage 1", "**PR status table** below"}},
-		{name: "live Chai deadline", view: progressView{trigger: progressManual, satisfied: true, phase: progressChai, chai: true, deadline: time.Unix(1, 0)}, want: []string{"class handoff here", "before the timeout", "**If you're stuck:**", "/pipeline skip-agentic-mode"}},
-		{name: "Chai replied without finishing", view: progressView{trigger: progressLGTM, phase: progressChai, chai: true, replied: true}, want: []string{"no automatic fallback after a reply", "/pipeline skip-agentic-mode"}},
+		{name: "live Chai deadline", view: progressView{trigger: progressManual, satisfied: true, phase: progressChai, chai: true, deadline: time.Unix(1, 0)}, want: []string{"class handoff here", "Chai's test selection", "before the timeout", "**If you're stuck:**", "/pipeline skip-agentic-mode"}},
+		{name: "Chai replied without finishing", view: progressView{trigger: progressLGTM, phase: progressChai, chai: true, replied: true}, want: []string{"no automatic fallback after selection", "/pipeline skip-agentic-mode"}},
 		{name: "Chai mark not a test result", view: progressView{trigger: progressManual, satisfied: true, phase: progressChaiMarked, chai: true}, want: []string{"Chai marked dispatch complete", "The gate doesn't confirm that jobs started", "**PR status table** below", "Tests dispatched"}, omit: "passed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
