@@ -20,6 +20,7 @@ from commands.delete import delete as delete_command
 from commands.describe import describe as describe_command
 from commands.get_service_account import get_service_account as get_sa_command
 from commands.update import update as update_command
+from commands.update_metadata import update_metadata as update_metadata_command
 from util import MAX_PAYLOAD_BYTES
 
 def network_failure(error):
@@ -155,6 +156,27 @@ class CommandsTest(unittest.TestCase):
                     "/api/v1/collections/my-collection/secrets/aws/prod/key",
                     {"payload": case.get("payload", "dmFsdWU=")},
                 )
+
+    def test_update_metadata(self):
+        cases = [
+            {"name": "update one field", "args": ["--request-information", "DPTP-123"], "patch": {"request_information": "DPTP-123"}},
+            {"name": "clear one field and update the other", "args": ["--request-information=", "--rotation-instructions", "Annually"], "patch": {"request_information": "", "rotation_instructions": "Annually"}},
+            {"name": "normalize Jira project", "args": ["--jira-project", " DPTP "], "patch": {"jira_project": "dptp"}},
+            {"name": "update Jira project with an annotation", "args": ["--jira-project=ART", "--request-information=Ticket"], "patch": {"jira_project": "art", "request_information": "Ticket"}},
+            {"name": "no changes", "args": [], "exit": 2, "output": "Specify --jira-project, --rotation-instructions, or --request-information"},
+            {"name": "conflict", "args": ["--request-information=New"], "patch": {"request_information": "New"}, "status": 409, "exit": 1, "output": "retry the request"},
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]), patch("proxy_client.patch") as send:
+                send.return_value.status_code = case.get("status", 204)
+                send.return_value.json.return_value = {"error": "retry the request"}
+                result = CliRunner().invoke(update_metadata_command, ["-c", "my-collection", "aws/prod/key", *case["args"]])
+                self.assertEqual(result.exit_code, case.get("exit", 0), result.output)
+                self.assertIn(case.get("output", "updated successfully"), result.output)
+                if "patch" in case:
+                    send.assert_called_once_with("/api/v1/collections/my-collection/secrets/aws/prod/key", case["patch"])
+                else:
+                    send.assert_not_called()
 
     def test_delete(self):
         for name, status, want_exit, want_output in [

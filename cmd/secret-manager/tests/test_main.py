@@ -21,6 +21,7 @@ class MainTest(unittest.TestCase):
             {"name": "admin backend denial", "args": ["--admin", "list", "-c", "team"], "admin": True, "status": 403, "exit": 1, "error": "Admin access was denied"},
             {"name": "admin create", "args": ["--admin", "create", "-c", "team", "aws/key", "-l", "value"], "admin": True, "status": 201},
             {"name": "admin update", "args": ["--admin", "update", "-c", "team", "aws/key", "-l", "value"], "admin": True},
+            {"name": "admin update metadata", "args": ["--admin", "update-metadata", "-c", "team", "aws/key", "--request-information=Ticket"], "admin": True, "status": 204},
             {"name": "normal delete", "args": ["delete", "-c", "team", "aws/key"], "status": 204},
             {"name": "admin delete", "args": ["--admin", "delete", "-c", "team", "aws/key"], "admin": True, "status": 204},
             {"name": "admin delete denial", "args": ["--admin", "delete", "-c", "team", "aws/key"], "admin": True, "status": 403, "exit": 1, "error": "Admin access was denied"},
@@ -33,9 +34,9 @@ class MainTest(unittest.TestCase):
             ) as token, patch("proxy_client.requests.get") as get, patch(
                 "proxy_client.requests.delete"
             ) as delete, patch("proxy_client.requests.post") as post, patch("proxy_client.requests.put") as put, patch(
-                "google.cloud.secretmanager.SecretManagerServiceClient"
-            ) as google, patch("proxy_auth.login") as login:
-                senders = {"delete": delete, "create": post, "update": put}
+                "proxy_client.requests.patch"
+            ) as send_patch, patch("google.cloud.secretmanager.SecretManagerServiceClient") as google, patch("proxy_auth.login") as login:
+                senders = {"delete": delete, "create": post, "update": put, "update-metadata": send_patch}
                 args = case["args"]
                 command = args[1] if args[0] == "--admin" else args[0]
                 request = senders.get(command, get)
@@ -51,7 +52,7 @@ class MainTest(unittest.TestCase):
                 result = CliRunner().invoke(cli, args, input="dptp\nnone\nnone\n")
                 self.assertEqual(result.exit_code, case.get("exit", 0), result.output)
                 google.assert_not_called()
-                for other_request in (get, delete, post, put):
+                for other_request in (get, delete, post, put, send_patch):
                     if other_request not in used:
                         other_request.assert_not_called()
                 if command == "login":
