@@ -2,24 +2,24 @@
 # pylint: disable=E0401, C0413
 
 import base64
-import re
 
 import click
 import proxy_client
 import requests
 from util import (
+    NOT_APPLICABLE,
     REQUEST_INFO,
     ROTATION_INSTRUCTIONS,
     create_payload,
+    is_valid_jira_label,
     validate_collection,
     validate_path,
     validate_secret_source,
 )
 
-# A user can type this at either annotation prompt to leave that annotation unset.
-NOT_APPLICABLE = "none"
-
-COLLECTION_DOCS = "https://docs.ci.openshift.org/docs/how-tos/adding-a-new-secret-to-ci/"
+COLLECTION_DOCS = (
+    "https://docs.ci.openshift.org/docs/how-tos/adding-a-new-secret-to-ci/"
+)
 
 
 @click.command("create")
@@ -31,7 +31,9 @@ COLLECTION_DOCS = "https://docs.ci.openshift.org/docs/how-tos/adding-a-new-secre
     type=str,
     callback=validate_collection,
 )
-@click.argument("secret_path", required=True, callback=validate_path, metavar="SECRET_PATH")
+@click.argument(
+    "secret_path", required=True, callback=validate_path, metavar="SECRET_PATH"
+)
 @click.option(
     "-f",
     "--from-file",
@@ -95,11 +97,15 @@ def create(collection: str, secret_path: str, from_file: str, from_literal: str)
 
 def check_secret_absent(collection: str, secret_path: str):
     """check_secret_absent fails unless the caller can create secret_path in collection and it does not exist yet."""
-    response = proxy_client.get(f"/api/v1/collections/{collection}/secrets/{secret_path}")
+    response = proxy_client.get(
+        f"/api/v1/collections/{collection}/secrets/{secret_path}"
+    )
     if response.status_code == 404:
         return
     if response.status_code == 200:
-        raise click.ClickException(f"Secret '{secret_path}' already exists in collection '{collection}'.")
+        raise click.ClickException(
+            f"Secret '{secret_path}' already exists in collection '{collection}'."
+        )
     if response.status_code == 403:
         raise click.ClickException(
             f"You don't have permission to create secrets in collection '{collection}'. "
@@ -126,24 +132,22 @@ def prompt_for_jira_project() -> str:
         "Test Platform may open tickets in this project to help handle incidents requiring secret rotation."
     )
     while True:
-        jira = click.prompt(
-            text="Jira project (required)",
-            type=str,
-        ).strip().lower()
+        jira = (
+            click.prompt(
+                text="Jira project (required)",
+                type=str,
+            )
+            .strip()
+            .lower()
+        )
         if jira == NOT_APPLICABLE:
             click.echo("A Jira project is required; 'none' is not allowed.")
             continue
-        if is_valid_label_value(jira):
+        if is_valid_jira_label(jira):
             return jira
         click.echo(
             "JIRA project label must be 1-63 characters, lowercase alphanumeric or hyphen, and not start or end with a hyphen."
         )
-
-
-def is_valid_label_value(value: str) -> bool:
-    return bool(re.fullmatch(r"[a-z]([-a-z0-9]*[a-z0-9])?", value)) and (
-        1 <= len(value) <= 63
-    )
 
 
 def prompt_for_annotations() -> dict[str, str]:
@@ -180,7 +184,9 @@ def prompt_for_annotation(msg: str) -> str | None:
     while True:
         value = click.prompt(text=msg, type=str).strip()
         if not value:
-            click.echo(f"Input cannot be empty. Please enter a value or '{NOT_APPLICABLE}'.")
+            click.echo(
+                f"Input cannot be empty. Please enter a value or '{NOT_APPLICABLE}'."
+            )
             continue
         if value.lower() == NOT_APPLICABLE:
             return None

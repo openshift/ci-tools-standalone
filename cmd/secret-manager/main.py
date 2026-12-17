@@ -13,6 +13,7 @@ from commands.get_service_account import get_service_account
 from commands.list import list_secrets
 from commands.login import login
 from commands.update import update
+from commands.update_metadata import update_metadata
 from util import is_login_error
 
 
@@ -27,6 +28,7 @@ cli.add_command(list_secrets)
 cli.add_command(create)
 cli.add_command(describe)
 cli.add_command(update)
+cli.add_command(update_metadata)
 cli.add_command(delete)
 cli.add_command(get_service_account)
 

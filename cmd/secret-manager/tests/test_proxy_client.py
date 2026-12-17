@@ -29,6 +29,7 @@ class ProxyClientTest(unittest.TestCase):
             {"name": "delete with expired SSO", "method": "delete", "status": 401, "error": "Run the `login` command"},
             {"name": "post sends JSON", "method": "post", "status": 201},
             {"name": "put sends JSON", "method": "put"},
+            {"name": "patch sends JSON with the admin header", "method": "patch", "status": 204, "admin": True},
             {"name": "post timeout does not retry", "method": "post", "request_error": requests.Timeout("private upstream detail"), "error": "network connection"},
         ]
         collection_endpoint = "/api/v1/collections/team/secrets"
@@ -39,6 +40,7 @@ class ProxyClientTest(unittest.TestCase):
             "delete": (item_endpoint,),
             "post": (collection_endpoint, {"path": "aws/key", "payload": payload, "metadata": {"jira_project": "dptp"}}),
             "put": (item_endpoint, {"payload": payload}),
+            "patch": (item_endpoint, {"request_information": ""}),
         }
         for case in cases:
             method = case.get("method", "get")

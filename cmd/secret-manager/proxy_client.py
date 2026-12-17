@@ -29,6 +29,11 @@ def put(path: str, body: dict):
     return _request(requests.put, path, json=body)
 
 
+def patch(path: str, body: dict):
+    """patch sends a JSON PATCH request using the user's SSO token."""
+    return _request(requests.patch, path, json=body)
+
+
 def response_message(response, field: str) -> str:
     """response_message returns a printable JSON message or an empty string."""
     try:
