@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -1230,6 +1233,137 @@ func TestDeltaStatusFallbackRequiresAttributableContext(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.wantPRCalls, gh.getPullRequestCalls); diff != "" {
 				t.Errorf("unexpected pull request calls (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// archiveTestTransport records the URL without making a real network request.
+type archiveTestTransport struct {
+	code     int
+	body     string
+	urls     []string
+	retarget *github.PullRequest
+}
+
+func (f *archiveTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.urls = append(f.urls, req.URL.String())
+	if f.retarget != nil {
+		f.retarget.Base.Ref = "main-other"
+	}
+	return &http.Response{StatusCode: f.code, Body: io.NopCloser(strings.NewReader(f.body)),
+		Header: http.Header{"Location": {"https://example.com/redirect"}}}, nil
+}
+
+// TestArchivedStageOneRecovery verifies both the source and target branch of a pruned result.
+func TestArchivedStageOneRecovery(t *testing.T) {
+	const bucket = "test-platform-results-public"
+	const statusContext = "ci/prow/unit"
+	for _, tc := range []struct {
+		name                         string
+		origin, otherTarget, pending bool
+		ambiguous, failed, oversized bool
+		base, head, wantErr          string
+		code                         int
+		wantReady, wantRead          bool
+		retarget, wantRetry          bool
+	}{
+		{name: "matching main result recovers readiness", wantReady: true, wantRead: true},
+		{name: "PR retargeted during lookup is no longer ready", retarget: true, wantRead: true},
+		{name: "default repository short path", origin: true, wantReady: true, wantRead: true},
+		{name: "main-feature on identical HEAD and base commit is not proof", base: "main-feature", wantRead: true},
+		{name: "wrong HEAD is not proof", head: "other", wantRead: true},
+		{name: "archived job must also have passed", failed: true, wantRead: true},
+		{name: "non-green status skips the archive", pending: true},
+		{name: "ambiguous context stays ineligible", ambiguous: true},
+		{name: "untrusted status URL is never fetched", otherTarget: true},
+		{name: "redirect blocks recovery and is not followed", code: http.StatusFound, wantErr: "HTTP 302", wantRead: true},
+		{name: "unavailable archive retries", code: http.StatusServiceUnavailable, wantErr: "HTTP 503", wantRead: true, wantRetry: true},
+		{name: "rate-limited archive retries", code: http.StatusTooManyRequests, wantErr: "HTTP 429", wantRead: true, wantRetry: true},
+		{name: "oversized metadata is rejected", oversized: true, wantErr: "exceeds", wantRead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prJob := makeTriggerPJ("same-head")
+			refs := prJob.Spec.Refs
+			refs.BaseSHA = "same-base-commit"
+			path := bucket + "/pr-logs/pull/openshift_myrepo/42/pull-ci-openshift-myrepo-main-unit/123"
+			if tc.origin {
+				refs.Repo = "origin"
+				path = bucket + "/pr-logs/pull/42/pull-ci-openshift-origin-main-unit/123"
+			}
+			jobName := "pull-ci-openshift-" + refs.Repo + "-main-unit"
+			target := deckArchiveOrigin + path
+			archived := v1.ProwJob{
+				Spec:   v1.ProwJobSpec{Type: v1.PresubmitJob, Job: jobName, Context: statusContext, Report: true, Refs: refs.DeepCopy()},
+				Status: v1.ProwJobStatus{State: v1.SuccessState, BuildID: "123", URL: target},
+			}
+			completed := metav1.Unix(1, 0)
+			archived.Status.CompletionTime = &completed
+			if tc.base != "" {
+				archived.Spec.Refs.BaseRef = tc.base
+			}
+			if tc.head != "" {
+				archived.Spec.Refs.Pulls[0].SHA = tc.head
+			}
+			if tc.failed {
+				archived.Status.State = v1.FailureState
+			}
+			body, err := json.Marshal(archived)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := &archiveTestTransport{code: http.StatusOK, body: string(body)}
+			if tc.code != 0 {
+				transport.code = tc.code
+			}
+			if tc.oversized {
+				transport.body = strings.Repeat(" ", maxArchivedJobSize+1)
+			}
+			if tc.otherTarget {
+				target = "https://example.com/view/gs/" + path
+			}
+			state := github.StatusSuccess
+			if tc.pending {
+				state = github.StatusPending
+			}
+			owner := jobName
+			if tc.ambiguous {
+				owner = ""
+			}
+			archive := publicJobArchive{bucket: bucket, client: &http.Client{Transport: transport, CheckRedirect: rejectArchiveRedirect}}
+			job := config.Presubmit{JobBase: config.JobBase{Name: jobName}, Reporter: config.Reporter{Context: statusContext},
+				Brancher: config.Brancher{Branches: []string{"^main$", "^main-"}}}
+			jobs := presubmitTests{alwaysRequired: []config.Presubmit{job},
+				statusContextOwners: map[string]string{statusContext: owner}, readArchivedJob: archive.read}
+			if err := config.SetPresubmitRegexes(jobs.alwaysRequired); err != nil {
+				t.Fatal(err)
+			}
+			gh := &fakeGhClient{
+				pullRequest: &github.PullRequest{State: github.PullRequestStateOpen,
+					Base: github.PullRequestBranch{Ref: refs.BaseRef}, Head: github.PullRequestBranch{SHA: refs.Pulls[0].SHA}},
+				combinedStatus: &github.CombinedStatus{SHA: refs.Pulls[0].SHA,
+					Statuses: []github.Status{{Context: statusContext, State: state, TargetURL: target}}},
+			}
+			if tc.retarget {
+				transport.retarget = gh.pullRequest
+			}
+			ready, stageErr := checkFirstStageComplete(t.Context(), newFakePJLister(), gh, prJob, jobs)
+			if ready != tc.wantReady || (stageErr != nil) != (tc.wantErr != "") ||
+				(stageErr != nil && !strings.Contains(stageErr.Error(), tc.wantErr)) {
+				t.Errorf("stage ready = %t, error %v; want %t, %q", ready, stageErr, tc.wantReady, tc.wantErr)
+			}
+			if retry := agenticRetryFor(stageErr).transient; retry != tc.wantRetry {
+				t.Errorf("retry = %t, want %t (error: %v)", retry, tc.wantRetry, stageErr)
+			}
+			if (tc.wantReady || tc.retarget) && gh.getPullRequestCalls != 1 {
+				t.Errorf("got %d PR lookups, want one", gh.getPullRequestCalls)
+			}
+			var expected []string
+			if tc.wantRead {
+				expected = []string{"https://storage.googleapis.com/" + path + "/prowjob.json"}
+			}
+			if diff := cmp.Diff(expected, transport.urls); diff != "" {
+				t.Errorf("unexpected archive requests (-want +got):\n%s", diff)
 			}
 		})
 	}
