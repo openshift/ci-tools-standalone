@@ -22,6 +22,7 @@ type presubmitTests struct {
 	// statusContextOwners maps case-folded contexts to sole static presubmit
 	// owners. Empty values mark ambiguous ownership; nil means unknown inventory.
 	statusContextOwners map[string]string
+	readArchivedJob     archivedJobReader
 }
 
 type ConfigDataProvider struct {
@@ -30,6 +31,7 @@ type ConfigDataProvider struct {
 	updatedPresubmits map[string]presubmitTests
 	logger            *logrus.Entry
 	m                 sync.Mutex
+	readArchivedJob   archivedJobReader
 }
 
 func NewConfigDataProvider(configGetter config.Getter, repoLister RepoLister, logger *logrus.Entry) *ConfigDataProvider {
@@ -49,6 +51,7 @@ func (c *ConfigDataProvider) GetPresubmits(orgRepo string) presubmitTests {
 	c.m.Lock()
 	defer c.m.Unlock()
 	if presubmits, ok := c.updatedPresubmits[orgRepo]; ok {
+		presubmits.readArchivedJob = c.readArchivedJob
 		return presubmits
 	}
 	return presubmitTests{}
